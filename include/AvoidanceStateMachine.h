@@ -3,17 +3,20 @@
 #include "COGFilter.h"
 #include "FrameKDMap.h"
 #include "HighLvlMpc.h"
-#include <cv_bridge/cv_bridge.h>
-#include <geometry_msgs/Point.h>
-#include <geometry_msgs/PointStamped.h>
-#include <nav_msgs/Odometry.h>
-#include <nav_msgs/Path.h>
-#include <quadrotor_msgs/BfctrlStatue.h>
-#include <quadrotor_msgs/Command.h>
-#include <quadrotor_msgs/TakeoffLand.h>
-#include <ros/ros.h>
-#include <sensor_msgs/Image.h>
-#include <sensor_msgs/Imu.h>
+#include <Eigen/Geometry>
+#include <geometry_msgs/msg/point.hpp>
+#include <geometry_msgs/msg/point_stamped.hpp>
+#include <geometry_msgs/msg/quaternion.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <quadrotor_msgs/msg/bfctrl_statue.hpp>
+#include <quadrotor_msgs/msg/command.hpp>
+#include <quadrotor_msgs/msg/takeoff_land.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 class AvoidanceStateMachine {
 private:
     enum ProcessState {
@@ -26,7 +29,7 @@ private:
     using ObstacleList = std::vector<std::list<Eigen::Vector3d>>;
 
 public:
-    AvoidanceStateMachine(ros::NodeHandle &nodeHandle);
+    AvoidanceStateMachine(const rclcpp::Node::SharedPtr &nodeHandle);
 
 private:
     inline void InitCircleState();
@@ -34,18 +37,20 @@ private:
     void SetupMPC();
     void SetupROS();
     double GetYawFromPuat(double qw, double qx, double qy, double qz);
-    void OdomCallback(const nav_msgs::OdometryPtr &msg);
-    void IMUCallback(const sensor_msgs::ImuConstPtr &msg);
-    void DepthCallback(const sensor_msgs::ImageConstPtr &msg);
-    void GlobalGoalCallback(const geometry_msgs::PointStampedConstPtr &msg);
-    void QuadStatueCallback(const quadrotor_msgs::BfctrlStatueConstPtr &msg);
+    void OdomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void IMUCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
+    void DepthCallback(const sensor_msgs::msg::Image::ConstSharedPtr msg);
+    void GlobalGoalCallback(
+        const geometry_msgs::msg::PointStamped::ConstSharedPtr msg);
+    void QuadStatueCallback(
+        const quadrotor_msgs::msg::BfctrlStatue::ConstSharedPtr msg);
 
     bool BfctrlNotReciveTakeoffMsg(double curTime);
     bool BfctrlNotReciveLandMsg(double curTime);
 
     void GetCurStateQuad(double curTime);
 
-    void Step(const ros::TimerEvent &event);
+    void Step();
     void PubCmd(std::vector<double> &u);
     void PubSlowDownCmd();
     bool ProcessWaypoints(ObstacleList &obstacles);
@@ -55,11 +60,11 @@ private:
     void PtCloudVisualization();
     void ObstacleVisualization(const ObstacleList &obstacles);
     void PathVisualization(const std::vector<std::vector<double>> &x0Array);
-    geometry_msgs::Quaternion GetQuatFromAcc(double accx, double accy,
-                                             double accz, double yaw);
+    geometry_msgs::msg::Quaternion GetQuatFromAcc(double accx, double accy,
+                                                  double accz, double yaw);
 
 private:
-    ros::NodeHandle &mNodeHandle;
+    rclcpp::Node::SharedPtr mNodeHandle;
     double mMpcDt;
     double mConDt;
     double mMpcT;
@@ -93,18 +98,21 @@ private:
 
     COGFilter mCogFilter;
 
-    ros::Publisher mPubCmd;
-    ros::Publisher mPubTakeoffLand;
-    ros::Publisher mPubTrajVis;
-    ros::Publisher mPubPtCloud;
-    ros::Publisher mPubObstacle;
+    rclcpp::Publisher<quadrotor_msgs::msg::Command>::SharedPtr mPubCmd;
+    rclcpp::Publisher<quadrotor_msgs::msg::TakeoffLand>::SharedPtr
+        mPubTakeoffLand;
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr mPubTrajVis;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr mPubPtCloud;
+    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr mPubObstacle;
 
-    ros::Subscriber mSubOdom;
-    ros::Subscriber mSubDepth;
-    ros::Subscriber mSubIMU;
-    ros::Subscriber mSubGlobalGoal;
-    ros::Subscriber mSubQuadStatue;
-    ros::Timer mTimer;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr mSubOdom;
+    rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr mSubDepth;
+    rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr mSubIMU;
+    rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr
+        mSubGlobalGoal;
+    rclcpp::Subscription<quadrotor_msgs::msg::BfctrlStatue>::SharedPtr
+        mSubQuadStatue;
+    rclcpp::TimerBase::SharedPtr mTimer;
 
     std::vector<double> mVecStateQuad;
     std::vector<double> mStateGlobalGoal;

@@ -1,61 +1,68 @@
-cmake_minimum_required(VERSION 2.8)
+cmake_minimum_required(VERSION 3.5)
 project(avoid_mpc)
 
-set(CMAKE_BUILD_TYPE "Release")
-MESSAGE("Build type: " ${CMAKE_BUILD_TYPE})
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 14)
+endif()
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS}  -Wall   -O3")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall   -O3")
-set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -march=native")
-set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -march=native")
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic -O3)
+endif()
 
-# Check C++11 or C++0x support
-include(CheckCXXCompilerFlag)
-add_definitions(-DCOMPILEDWITHC11)
-CHECK_CXX_COMPILER_FLAG("-std=c++11" COMPILER_SUPPORTS_CXX11)
-LIST(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake_modules)
-include(cmake/FindCasadi.cmake)
-find_package(catkin REQUIRED COMPONENTS
-  roscpp
-  rospy
+list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(cv_bridge REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(quadrotor_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
+find_package(OpenCV 4 REQUIRED)
+find_package(Eigen3 3.1.0 REQUIRED)
+find_package(Casadi REQUIRED)
+
+include_directories(
+  include
+  ${PROJECT_SOURCE_DIR}
+  ${EIGEN3_INCLUDE_DIR}
+  ${Casadi_INCLUDE_DIR}
+)
+
+add_executable(mpc_obstacle_avoidance_node
+  src/mpc_obstacle_avoidance_node.cpp
+  src/HighLvlMpc.cpp
+  src/AvoidanceStateMachine.cpp
+  src/FrameKDMap.cpp
+  src/ParameterManager.cpp
+  src/COGFilter.cpp
+)
+
+ament_target_dependencies(mpc_obstacle_avoidance_node
+  rclcpp
   cv_bridge
   sensor_msgs
   nav_msgs
   geometry_msgs
-  tf
+  std_msgs
   quadrotor_msgs
   visualization_msgs
 )
-find_package(OpenCV 4 REQUIRED)
-find_package(Eigen3 3.1.0 REQUIRED)
-include_directories(
-include
-${PROJECT_SOURCE_DIR}
-${catkin_INCLUDE_DIRS}
-${EIGEN3_INCLUDE_DIR}
-${Casadi_INCLUDE_DIR}
-)
-catkin_package()
 
-set(LIBS 
-${OpenCV_LIBS} 
-${EIGEN3_LIBS}
-${Casadi_LIBRARY}
-)
-find_package(PCL REQUIRED)
-include_directories(${PCL_INCLUDE_DIRS})
-link_directories(${PCL_LIBRARY_DIRS})
-
-add_executable(mpc_obstacle_avoidance_node 
-                src/mpc_obstacle_avoidance_node.cpp 
-                src/HighLvlMpc.cpp 
-                src/AvoidanceStateMachine.cpp 
-                src/FrameKDMap.cpp
-                src/ParameterManager.cpp
-                src/COGFilter.cpp)
 target_link_libraries(mpc_obstacle_avoidance_node
-  ${catkin_LIBRARIES}
-  ${LIBS}
-  ${PCL_LIBRARIES}
+  ${OpenCV_LIBS}
+  ${Casadi_LIBRARY}
 )
 
+install(TARGETS mpc_obstacle_avoidance_node
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+install(DIRECTORY config launch
+  DESTINATION share/${PROJECT_NAME}
+)
+
+ament_export_dependencies(rclcpp)
+ament_package()

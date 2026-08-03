@@ -1,14 +1,56 @@
 #include "AvoidanceStateMachine.h"
 #include "ParameterManager.h"
-#include <sensor_msgs/PointCloud2.h>
-#include <visualization_msgs/Marker.h>
-AvoidanceStateMachine::AvoidanceStateMachine(ros::NodeHandle &nodeHandle)
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <functional>
+#include <sensor_msgs/msg/point_field.hpp>
+#include <std_msgs/msg/color_rgba.hpp>
+
+namespace {
+void ToPointCloud2(const pcl::PointCloud<pcl::PointXYZRGB> &cloud,
+                   sensor_msgs::msg::PointCloud2 &msg) {
+    msg.height = 1;
+    msg.width = cloud.size();
+    msg.is_bigendian = false;
+    msg.is_dense = cloud.is_dense;
+    msg.point_step = 16;
+    msg.row_step = msg.point_step * msg.width;
+    msg.fields.resize(4);
+
+    const std::array<std::string, 4> names = {"x", "y", "z", "rgb"};
+    for (size_t i = 0; i < names.size(); ++i) {
+        msg.fields[i].name = names[i];
+        msg.fields[i].offset = static_cast<uint32_t>(i * 4);
+        msg.fields[i].datatype = sensor_msgs::msg::PointField::FLOAT32;
+        msg.fields[i].count = 1;
+    }
+
+    msg.data.resize(msg.row_step);
+    for (size_t i = 0; i < cloud.size(); ++i) {
+        const auto &point = cloud[i];
+        const uint32_t rgb = (static_cast<uint32_t>(point.r) << 16) |
+                             (static_cast<uint32_t>(point.g) << 8) |
+                             static_cast<uint32_t>(point.b);
+        float rgbFloat = 0.0f;
+        std::memcpy(&rgbFloat, &rgb, sizeof(rgbFloat));
+        const std::array<float, 4> values = {point.x, point.y, point.z,
+                                             rgbFloat};
+        std::memcpy(msg.data.data() + i * msg.point_step, values.data(),
+                    msg.point_step);
+    }
+}
+} // namespace
+
+AvoidanceStateMachine::AvoidanceStateMachine(
+    const rclcpp::Node::SharedPtr &nodeHandle)
     : mNodeHandle(nodeHandle), mVecStateQuad(10), mStateProcess(INIT),
       mbIsReceiveOdom(false), mCogFilter(10, 0.8) {
     SetupMPC();
     InitCircleState();
     SetupROS();
-    ROS_INFO("\033[95m[MPC]\033[0m Init,waiting Odom.");
+    RCLCPP_INFO(mNodeHandle->get_logger(),
+                "\033[95m[MPC]\033[0m Init,waiting Odom.");
 }
 
 void AvoidanceStateMachine::InitCircleState() {
@@ -22,7 +64,7 @@ void AvoidanceStateMachine::InitCircleState() {
     mStateGlobalGoal = {0., 0., mHeight, 0., 0., 0., 0., 0., 0., 0.};
 }
 void AvoidanceStateMachine::GetInitPath() {
-    GetCurStateQuad(ros::Time::now().toSec() + mParamDecay);
+    GetCurStateQuad(mNodeHandle->now().seconds() + mParamDecay);
     double goalx = mStateGlobalGoal[0];
     double goaly = mStateGlobalGoal[1];
     double goalz = mStateGlobalGoal[2];
@@ -77,37 +119,51 @@ void AvoidanceStateMachine::SetupMPC() {
     mParamIsUseOdomEstimate = Param::GetConParam().useOdomEst;
     mParamOnlyTrustVel = Param::GetConParam().onlyTrustVel;
     if (mParamOnlyTrustVel) {
-        ROS_INFO("\033[95m[MPC]\033[0m Only trust vel.");
+        RCLCPP_INFO(mNodeHandle->get_logger(),
+                    "\033[95m[MPC]\033[0m Only trust vel.");
         mHeight = 0.0;
     }
     mParamSlowDownKp = Param::GetConParam().slowDownKp;
     mParamSlowDownKd = Param::GetConParam().slowDownKd;
 }
 void AvoidanceStateMachine::SetupROS() {
-    mPubCmd =
-        mNodeHandle.advertise<quadrotor_msgs::Command>("/bfctrl/cmd", 100);
-    mPubTakeoffLand = mNodeHandle.advertise<quadrotor_msgs::TakeoffLand>(
-        "/bfctrl/takeoff_land", 200);
-    mPubTrajVis = mNodeHandle.advertise<nav_msgs::Path>("Path", 100);
+    using std::placeholders::_1;
+    mPubCmd = mNodeHandle->create_publisher<quadrotor_msgs::msg::Command>(
+        "/bfctrl/cmd", rclcpp::QoS(100));
+    mPubTakeoffLand =
+        mNodeHandle->create_publisher<quadrotor_msgs::msg::TakeoffLand>(
+            "/bfctrl/takeoff_land", rclcpp::QoS(200));
+    mPubTrajVis = mNodeHandle->create_publisher<nav_msgs::msg::Path>(
+        "Path", rclcpp::QoS(100));
     mPubObstacle =
-        mNodeHandle.advertise<visualization_msgs::Marker>("obstacle", 100);
+        mNodeHandle->create_publisher<visualization_msgs::msg::Marker>(
+            "obstacle", rclcpp::QoS(100));
     if (Param::GetperceptionParam().visualize) {
         mPubPtCloud =
-            mNodeHandle.advertise<sensor_msgs::PointCloud2>("point_cloud", 10);
+            mNodeHandle->create_publisher<sensor_msgs::msg::PointCloud2>(
+                "point_cloud", rclcpp::QoS(10));
     }
-    mSubOdom = mNodeHandle.subscribe(
-        "/bfctrl/local_odom", 50, &AvoidanceStateMachine::OdomCallback, this);
-    mSubIMU = mNodeHandle.subscribe("/mavros/imu/data", 50,
-                                    &AvoidanceStateMachine::IMUCallback, this);
-    mSubGlobalGoal = mNodeHandle.subscribe(
-        "global_goal", 50, &AvoidanceStateMachine::GlobalGoalCallback, this);
-    mSubQuadStatue = mNodeHandle.subscribe(
-        "/bfctrl/statue", 50, &AvoidanceStateMachine::QuadStatueCallback, this);
-    mSubDepth = mNodeHandle.subscribe(
-        "/depth", 5, &AvoidanceStateMachine::DepthCallback, this);
+    mSubOdom = mNodeHandle->create_subscription<nav_msgs::msg::Odometry>(
+        "/bfctrl/local_odom", rclcpp::QoS(50),
+        std::bind(&AvoidanceStateMachine::OdomCallback, this, _1));
+    mSubIMU = mNodeHandle->create_subscription<sensor_msgs::msg::Imu>(
+        "/mavros/imu/data", rclcpp::QoS(50),
+        std::bind(&AvoidanceStateMachine::IMUCallback, this, _1));
+    mSubGlobalGoal =
+        mNodeHandle->create_subscription<geometry_msgs::msg::PointStamped>(
+            "global_goal", rclcpp::QoS(50),
+            std::bind(&AvoidanceStateMachine::GlobalGoalCallback, this, _1));
+    mSubQuadStatue =
+        mNodeHandle->create_subscription<quadrotor_msgs::msg::BfctrlStatue>(
+            "/bfctrl/statue", rclcpp::QoS(50),
+            std::bind(&AvoidanceStateMachine::QuadStatueCallback, this, _1));
+    mSubDepth = mNodeHandle->create_subscription<sensor_msgs::msg::Image>(
+        "/depth", rclcpp::QoS(5),
+        std::bind(&AvoidanceStateMachine::DepthCallback, this, _1));
 
-    mTimer = mNodeHandle.createTimer(ros::Duration(mConDt),
-                                     &AvoidanceStateMachine::Step, this);
+    mTimer = mNodeHandle->create_wall_timer(
+        std::chrono::duration<double>(mConDt),
+        std::bind(&AvoidanceStateMachine::Step, this));
 }
 double AvoidanceStateMachine::GetYawFromPuat(double qw, double qx, double qy,
                                              double qz) {
@@ -115,9 +171,10 @@ double AvoidanceStateMachine::GetYawFromPuat(double qw, double qx, double qy,
                        1 - 2 * (qy * qy + qz * qz)); // yaw
     return yaw;
 }
-void AvoidanceStateMachine::OdomCallback(const nav_msgs::OdometryPtr &msg) {
+void AvoidanceStateMachine::OdomCallback(
+    const nav_msgs::msg::Odometry::SharedPtr msg) {
     mbIsReceiveOdom = true;
-    mTimePos = ros::Time::now().toSec();
+    mTimePos = mNodeHandle->now().seconds();
     if (!mParamOnlyTrustVel) {
         mPos = Eigen::Vector3d(msg->pose.pose.position.x,
                                msg->pose.pose.position.y,
@@ -133,12 +190,13 @@ void AvoidanceStateMachine::OdomCallback(const nav_msgs::OdometryPtr &msg) {
                            msg->twist.twist.linear.z);
 }
 
-void AvoidanceStateMachine::IMUCallback(const sensor_msgs::ImuConstPtr &msg) {
+void AvoidanceStateMachine::IMUCallback(
+    const sensor_msgs::msg::Imu::ConstSharedPtr msg) {
     Eigen::Vector3d accb(msg->linear_acceleration.x, msg->linear_acceleration.y,
                          msg->linear_acceleration.z);
     Eigen::Vector3d accbFiltered = mCogFilter.filter(accb);
     if (mParamIsUseOdomEstimate) {
-        double curTime = ros::Time::now().toSec();
+        double curTime = mNodeHandle->now().seconds();
         double dt = curTime - mTimePos;
         mPos += mVel * dt + 0.5 * mAcc * dt * dt;
         mVel += mAcc * dt;
@@ -152,8 +210,8 @@ void AvoidanceStateMachine::IMUCallback(const sensor_msgs::ImuConstPtr &msg) {
         mQuat.toRotationMatrix() * accbFiltered - Eigen::Vector3d(0, 0, 9.81);
 }
 void AvoidanceStateMachine::DepthCallback(
-    const sensor_msgs::ImageConstPtr &msg) {
-    double dt = ros::Time::now().toSec() - mTimePos;
+    const sensor_msgs::msg::Image::ConstSharedPtr msg) {
+    double dt = mNodeHandle->now().seconds() - mTimePos;
     Eigen::Vector3d pos = mPos;
     if (mParamIsUseOdomEstimate) {
         pos = mPos + mVel * dt + 0.5 * mAcc * dt * dt;
@@ -164,14 +222,14 @@ void AvoidanceStateMachine::DepthCallback(
     mKeyFrameMap.AddVertex(Twb, msg);
 }
 void AvoidanceStateMachine::GlobalGoalCallback(
-    const geometry_msgs::PointStampedConstPtr &msg) {
+    const geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
     mStateGlobalGoal[0] = msg->point.x;
     mStateGlobalGoal[1] = msg->point.y;
     mStateGlobalGoal[2] = msg->point.z;
     mStateGlobalGoal[3] = 0.;
 }
 void AvoidanceStateMachine::QuadStatueCallback(
-    const quadrotor_msgs::BfctrlStatueConstPtr &msg) {
+    const quadrotor_msgs::msg::BfctrlStatue::ConstSharedPtr msg) {
     mStatueQuad = msg->status;
 }
 bool AvoidanceStateMachine::BfctrlNotReciveTakeoffMsg(double curTime) {
@@ -221,7 +279,8 @@ bool AvoidanceStateMachine::ProcessWaypoints(ObstacleList &obstacles) {
                     static_cast<double>(closest_pts[obstacle_index].y()),
                     static_cast<double>(closest_pts[obstacle_index].z()));
             } else {
-                ROS_WARN("\033[95m[MPC]\033[0m No enough points in the map.");
+                RCLCPP_WARN(mNodeHandle->get_logger(),
+                            "\033[95m[MPC]\033[0m No enough points in the map.");
                 obstacles[i].emplace_back(10000, 10000, 10000);
             }
         }
@@ -280,21 +339,23 @@ bool AvoidanceStateMachine::PlanWapionts() {
     return isSafety;
 }
 
-void AvoidanceStateMachine::Step(const ros::TimerEvent &event) {
-    double curTime = ros::Time::now().toSec();
+void AvoidanceStateMachine::Step() {
+    double curTime = mNodeHandle->now().seconds();
     switch (mStateProcess) {
     case INIT: {
         if (mbIsReceiveOdom) {
-            ROS_INFO("\033[95m[MPC]\033[0m Odom received, waiting trigger.");
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m Odom received, waiting trigger.");
             mStateProcess = WAIT;
         }
         break;
     }
     case WAIT: {
         if (mStatueQuad ==
-                quadrotor_msgs::BfctrlStatue::BFCTRL_STATUS_WAITINGCMD ||
-            mStatueQuad == quadrotor_msgs::BfctrlStatue::BFCTRL_STATUS_CMD) {
-            ROS_INFO("\033[95m[MPC]\033[0m Triggered, takeoff.");
+                quadrotor_msgs::msg::BfctrlStatue::BFCTRL_STATUS_WAITINGCMD ||
+            mStatueQuad == quadrotor_msgs::msg::BfctrlStatue::BFCTRL_STATUS_CMD) {
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m Triggered, takeoff.");
             mStateProcess = TAKEOFF;
             mTakeoffLandTime = -1;
             mTakeoffLandZ = mHeight;
@@ -306,16 +367,17 @@ void AvoidanceStateMachine::Step(const ros::TimerEvent &event) {
             if (BfctrlNotReciveTakeoffMsg(curTime)) {
                 mTakeoffLandTime = curTime;
                 mTakeoffLandZ = mPos.z();
-                quadrotor_msgs::TakeoffLand takeoffMsg;
+                quadrotor_msgs::msg::TakeoffLand takeoffMsg;
                 takeoffMsg.takeoff_height = mHeight - mPos.z();
                 takeoffMsg.takeoff_land_cmd =
-                    quadrotor_msgs::TakeoffLand::TAKEOFF;
-                mPubTakeoffLand.publish(takeoffMsg);
+                    quadrotor_msgs::msg::TakeoffLand::TAKEOFF;
+                mPubTakeoffLand->publish(takeoffMsg);
             }
         } else {
-            ROS_INFO("\033[95m[MPC]\033[0m Reach target height, start task.");
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m Reach target height, start task.");
             mStateProcess = TASK;
-            ros::Duration(1.0).sleep();
+            rclcpp::sleep_for(std::chrono::seconds(1));
         }
         break;
     }
@@ -326,7 +388,7 @@ void AvoidanceStateMachine::Step(const ros::TimerEvent &event) {
         bool isSafety = true;
         double decay = mParamDecay;
         for (int iter = 0; iter < mParamMPCMaxIter; iter++) {
-            double start = ros::Time::now().toSec();
+            double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
             isSafety = PlanWapionts();
             bool needReplan = ProcessWaypoints(mVecObstacles);
@@ -340,12 +402,13 @@ void AvoidanceStateMachine::Step(const ros::TimerEvent &event) {
                 mRefPath[i].insert(mRefPath[i].end(), x0Array[i].begin(),
                                    x0Array[i].begin() + 10);
             }
-            decay = ros::Time::now().toSec() - start;
+            decay = mNodeHandle->now().seconds() - start;
         }
         if (isSafety) {
             PubCmd(u);
         } else {
-            ROS_INFO("\033[95m[MPC]\033[0m Slow down.");
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m Slow down.");
             PubSlowDownCmd();
         }
         if (Param::GetperceptionParam().visualize) {
@@ -355,9 +418,9 @@ void AvoidanceStateMachine::Step(const ros::TimerEvent &event) {
     }
     case LAND: {
         if (BfctrlNotReciveLandMsg(curTime)) {
-            quadrotor_msgs::TakeoffLand msg;
-            msg.takeoff_land_cmd = quadrotor_msgs::TakeoffLand::LAND;
-            mPubTakeoffLand.publish(msg);
+            quadrotor_msgs::msg::TakeoffLand msg;
+            msg.takeoff_land_cmd = quadrotor_msgs::msg::TakeoffLand::LAND;
+            mPubTakeoffLand->publish(msg);
         }
     }
     }
@@ -367,14 +430,14 @@ void AvoidanceStateMachine::Step(const ros::TimerEvent &event) {
     }
 }
 void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
-    quadrotor_msgs::Command cmdMsg;
-    cmdMsg.header.stamp = ros::Time::now();
-    cmdMsg.mode = quadrotor_msgs::Command::ACCELERATION_MODE;
+    quadrotor_msgs::msg::Command cmdMsg;
+    cmdMsg.header.stamp = mNodeHandle->now();
+    cmdMsg.mode = quadrotor_msgs::msg::Command::ACCELERATION_MODE;
     cmdMsg.acceleration.x = u[0];
     cmdMsg.acceleration.y = u[1];
     cmdMsg.acceleration.z = u[2];
     cmdMsg.yaw = 0;
-    mPubCmd.publish(cmdMsg);
+    mPubCmd->publish(cmdMsg);
 }
 void AvoidanceStateMachine::PubSlowDownCmd() {
     Eigen::Vector3d accSlow = -mVel * mParamSlowDownKp -
@@ -386,25 +449,25 @@ void AvoidanceStateMachine::PubSlowDownCmd() {
                          std::min(Param::GetConParam().aMaxXy, accSlow.y()));
     double az = std::max(-Param::GetConParam().aMaxZ,
                          std::min(Param::GetConParam().aMaxZ, accSlow.z()));
-    quadrotor_msgs::Command cmdMsg;
-    cmdMsg.header.stamp = ros::Time::now();
-    cmdMsg.mode = quadrotor_msgs::Command::ACCELERATION_MODE;
+    quadrotor_msgs::msg::Command cmdMsg;
+    cmdMsg.header.stamp = mNodeHandle->now();
+    cmdMsg.mode = quadrotor_msgs::msg::Command::ACCELERATION_MODE;
     cmdMsg.acceleration.x = ax;
     cmdMsg.acceleration.y = ay;
     cmdMsg.acceleration.z = az;
     cmdMsg.yaw = 0;
-    mPubCmd.publish(cmdMsg);
+    mPubCmd->publish(cmdMsg);
 }
 void AvoidanceStateMachine::PathVisualization(
     const std::vector<std::vector<double>> &x0Array) {
     if (x0Array.empty()) {
         return;
     }
-    nav_msgs::Path msg;
-    msg.header.stamp = ros::Time::now();
+    nav_msgs::msg::Path msg;
+    msg.header.stamp = mNodeHandle->now();
     msg.header.frame_id = "world";
     for (const std::vector<double> &point : x0Array) {
-        geometry_msgs::PoseStamped curPose;
+        geometry_msgs::msg::PoseStamped curPose;
         curPose.pose.position.x = point[0];
         curPose.pose.position.y = point[1];
         curPose.pose.position.z = point[2];
@@ -412,19 +475,19 @@ void AvoidanceStateMachine::PathVisualization(
             GetQuatFromAcc(point[7], point[8], point[9], point[3]);
         msg.poses.push_back(curPose);
     }
-    mPubTrajVis.publish(msg);
+    mPubTrajVis->publish(msg);
 }
 
 void AvoidanceStateMachine::PtCloudVisualization() {
-    sensor_msgs::PointCloud2 msg;
+    sensor_msgs::msg::PointCloud2 msg;
     pcl::PointCloud<pcl::PointXYZRGB> ptCloud = mKeyFrameMap.GetPtCloud();
     if (ptCloud.empty()) {
         return;
     }
-    pcl::toROSMsg(ptCloud, msg);
-    msg.header.stamp = ros::Time::now();
+    ToPointCloud2(ptCloud, msg);
+    msg.header.stamp = mNodeHandle->now();
     msg.header.frame_id = "world";
-    mPubPtCloud.publish(msg);
+    mPubPtCloud->publish(msg);
 }
 
 void AvoidanceStateMachine::ObstacleVisualization(
@@ -432,14 +495,14 @@ void AvoidanceStateMachine::ObstacleVisualization(
     if (obstacles.empty()) {
         return;
     }
-    sensor_msgs::PointCloud2 msg;
-    visualization_msgs::Marker marker;
+    sensor_msgs::msg::PointCloud2 msg;
+    visualization_msgs::msg::Marker marker;
     marker.header.frame_id = "world";
-    marker.header.stamp = ros::Time::now();
+    marker.header.stamp = mNodeHandle->now();
     marker.ns = "obstacle";
     marker.id = 0;
-    marker.type = visualization_msgs::Marker::POINTS;
-    marker.action = visualization_msgs::Marker::ADD;
+    marker.type = visualization_msgs::msg::Marker::POINTS;
+    marker.action = visualization_msgs::msg::Marker::ADD;
     marker.pose.orientation.w = 1.0;
     marker.scale.x = 0.1;
     marker.scale.y = 0.1;
@@ -447,14 +510,14 @@ void AvoidanceStateMachine::ObstacleVisualization(
     marker.color.a = 1.0;
     int index = 0;
     for (const std::list<Eigen::Vector3d> &obstacle : obstacles) {
-        std_msgs::ColorRGBA color;
+        std_msgs::msg::ColorRGBA color;
         color.a = 1.0;
         color.r = 1.0 - index / obstacles.size();
         color.g = index / obstacles.size();
         color.b = 0.5;
         index++;
         for (const Eigen::Vector3d &point : obstacle) {
-            geometry_msgs::Point p;
+            geometry_msgs::msg::Point p;
             p.x = point.x();
             p.y = point.y();
             p.z = point.z();
@@ -462,12 +525,11 @@ void AvoidanceStateMachine::ObstacleVisualization(
             marker.colors.push_back(color);
         }
     }
-    mPubObstacle.publish(marker);
+    mPubObstacle->publish(marker);
 }
-geometry_msgs::Quaternion AvoidanceStateMachine::GetQuatFromAcc(double accx,
-                                                                double accy,
-                                                                double accz,
-                                                                double yaw) {
+geometry_msgs::msg::Quaternion
+AvoidanceStateMachine::GetQuatFromAcc(double accx, double accy, double accz,
+                                      double yaw) {
     Eigen::Vector3d vecAcc(accx, accy, accz + 9.8);
     Eigen::Quaterniond quat;
     Eigen::Vector3d zb_des, yb_des, xb_des, proj_xb_des;
@@ -480,7 +542,7 @@ geometry_msgs::Quaternion AvoidanceStateMachine::GetQuatFromAcc(double accx,
     rotmat << xb_des(0), yb_des(0), zb_des(0), xb_des(1), yb_des(1), zb_des(1),
         xb_des(2), yb_des(2), zb_des(2);
     quat = Eigen::Quaterniond(rotmat);
-    geometry_msgs::Quaternion q;
+    geometry_msgs::msg::Quaternion q;
     q.w = quat.w();
     q.x = quat.x();
     q.y = quat.y();

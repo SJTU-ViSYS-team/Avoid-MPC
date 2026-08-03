@@ -1,7 +1,10 @@
 # Find casadi package
 find_path(Casadi_INCLUDE_DIR casadi/casadi.hpp
     PATHS
+    $ENV{CASADI_ROOT}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../thirdparty/include
+    /home/zlz/local/casadi/include
+    /home/zlz/casadi
     /usr/local/include
     /usr/include
     /use/include
@@ -9,7 +12,10 @@ find_path(Casadi_INCLUDE_DIR casadi/casadi.hpp
 
 find_library(Casadi_LIBRARY NAMES casadi
     PATHS
+    $ENV{CASADI_ROOT}/lib
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../thirdparty/lib/
+    /home/zlz/local/casadi/lib
+    /home/zlz/casadi/build/lib
     /usr/local/lib
     /usr/lib
     /use/lib

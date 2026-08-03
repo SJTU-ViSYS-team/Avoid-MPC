@@ -1,10 +1,12 @@
 #ifndef FRAME_KD_MAP_H
 #define FRAME_KD_MAP_H
 #include "kd_tree_two.h"
+#include <Eigen/Core>
+#include <Eigen/Geometry>
 #include <fstream>
 #include <mutex>
 #include <opencv2/opencv.hpp>
-#include <sensor_msgs/Image.h>
+#include <sensor_msgs/msg/image.hpp>
 #include <thread>
 class FrameKDMap {
 private:
@@ -59,7 +61,7 @@ private:
 public:
     FrameKDMap();
     void AddVertex(const Eigen::Matrix4d &mat4Twb,
-                   const sensor_msgs::ImageConstPtr &depth);
+                   const sensor_msgs::msg::Image::ConstSharedPtr &depth);
     void QueryNearest(const Eigen::Vector3d &point, int nearestPointCount,
                       std::vector<Eigen::Vector3d> &out,
                       std::vector<double> &distances, bool queryEdge = false);
@@ -68,7 +70,7 @@ public:
 
 private:
     void SetCurPtCloud(PtCloudKdPtr &newKdTree, PtCloudKdPtr &newEdgeKdTree);
-    void ProcessDepth(const sensor_msgs::ImageConstPtr &depth,
+    void ProcessDepth(const sensor_msgs::msg::Image::ConstSharedPtr &depth,
                       pcl::PointCloud<pcl::PointXYZ>::Ptr &cloud,
                       pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud,
                       const Eigen::Matrix4d &mat4Twb);

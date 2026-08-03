@@ -1,7 +1,7 @@
 #ifndef PARAMETERMANAGER_H
 #define PARAMETERMANAGER_H
 #include <Eigen/Core>
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 class ParameterManager {
 public:
     static ParameterManager &GetInstance() {
@@ -59,23 +59,26 @@ public:
         double height;
         double farestPoint;
     };
-    void init(ros::NodeHandle &nodeHandle);
+    void init(const rclcpp::Node::SharedPtr &nodeHandle);
 
     static const PerceptionParam &GetperceptionParam() {
         if (!GetInstance().isInit) {
-            ROS_ERROR("ParameterManager is not initialized.");
+            RCLCPP_ERROR(rclcpp::get_logger("avoid_mpc"),
+                         "ParameterManager is not initialized.");
         }
         return GetInstance().perception;
     }
     static const ConParam &GetConParam() {
         if (!GetInstance().isInit) {
-            ROS_ERROR("ParameterManager is not initialized.");
+            RCLCPP_ERROR(rclcpp::get_logger("avoid_mpc"),
+                         "ParameterManager is not initialized.");
         }
         return GetInstance().con;
     }
     static const TaskParam &GetTaskParam() {
         if (!GetInstance().isInit) {
-            ROS_ERROR("ParameterManager is not initialized.");
+            RCLCPP_ERROR(rclcpp::get_logger("avoid_mpc"),
+                         "ParameterManager is not initialized.");
         }
         return GetInstance().task;
     }
@@ -91,9 +94,9 @@ private:
     ParameterManager(const ParameterManager &) = delete;
     ParameterManager &operator=(const ParameterManager &) = delete;
 
-    void SetupPerceptionParam(ros::NodeHandle &nodeHandle);
-    void SetupConParam(ros::NodeHandle &nodeHandle);
-    void SetupTaskParam(ros::NodeHandle &nodeHandle);
+    void SetupPerceptionParam(const rclcpp::Node::SharedPtr &nodeHandle);
+    void SetupConParam(const rclcpp::Node::SharedPtr &nodeHandle);
+    void SetupTaskParam(const rclcpp::Node::SharedPtr &nodeHandle);
 };
 using Param = ParameterManager;
 #endif

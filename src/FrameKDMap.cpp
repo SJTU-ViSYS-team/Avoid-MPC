@@ -1,7 +1,8 @@
 #include "FrameKDMap.h"
 #include "ParameterManager.h"
 #include <chrono>
-#include <cv_bridge/cv_bridge.h>
+#include <cv_bridge/cv_bridge.hpp>
+#include <rclcpp/rclcpp.hpp>
 #include <thread>
 FrameKDMap::FrameKDMap() {
     mParamFx = Param::GetperceptionParam().fx;
@@ -32,7 +33,7 @@ FrameKDMap::FrameKDMap() {
     }
 }
 void FrameKDMap::AddVertex(const Eigen::Matrix4d &mat4Twb,
-                           const sensor_msgs::ImageConstPtr &depth) {
+                           const sensor_msgs::msg::Image::ConstSharedPtr &depth) {
     pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(
         new pcl::PointCloud<pcl::PointXYZ>);
     pcl::PointCloud<pcl::PointXYZ>::Ptr edgeCloud(
@@ -87,7 +88,7 @@ void FrameKDMap::GetInvDepthImg(const cv::Mat &depthImg, cv::Mat &invDepthImg) {
         }
     }
 }
-void FrameKDMap::ProcessDepth(const sensor_msgs::ImageConstPtr &depth,
+void FrameKDMap::ProcessDepth(const sensor_msgs::msg::Image::ConstSharedPtr &depth,
                               pcl::PointCloud<pcl::PointXYZ>::Ptr &cloud,
                               pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud,
                               const Eigen::Matrix4d &mat4Twb) {
@@ -98,7 +99,8 @@ void FrameKDMap::ProcessDepth(const sensor_msgs::ImageConstPtr &depth,
     } else if (depthImg.type() == CV_32FC1) {
         GetInvDepthImg<float>(depthImg, invDepthImg);
     } else {
-        ROS_ERROR("\033[95m[MPC]\033[0m Error: depth image type not supported");
+        RCLCPP_ERROR(rclcpp::get_logger("avoid_mpc"),
+                     "\033[95m[MPC]\033[0m Error: depth image type not supported");
         return;
     }
     int rows = invDepthImg.rows;
@@ -302,8 +304,9 @@ void FrameKDMap::QueryNearestThreadWorker(int start, int end,
         const std::vector<double> &distancesi = ptCloud->squared_distances;
         const std::vector<pcl::PointXYZ> &nearestPts = ptCloud->closest_pts;
         if (distancesi.size() != nearestPts.size()) {
-            ROS_ERROR("\033[95m[MPC]\033[0m Error: distances size not equal to "
-                      "points size");
+            RCLCPP_ERROR(rclcpp::get_logger("avoid_mpc"),
+                         "\033[95m[MPC]\033[0m Error: distances size not equal to "
+                         "points size");
             continue;
         }
         for (int j = 0; j < distancesi.size(); ++j) {
@@ -435,7 +438,7 @@ void FrameKDMap::ReplaceKdTree(Frame &replacedFrame, PtCloudKdPtr &newKdTree) {
     replacedFrame.pointCloud = newKdTree;
 }
 void FrameKDMap::KeyframeThreadWorker() {
-    while (ros::ok()) {
+    while (rclcpp::ok()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         if (!mbNeedProcessPtCloud) {
             continue;
