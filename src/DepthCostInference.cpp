@@ -167,6 +167,13 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
         const double fovYHalfTan =
             mImpl->fovXHalfTan * static_cast<double>(mImpl->imageHeight) /
             static_cast<double>(mImpl->imageWidth);
+        Eigen::Matrix3d cvToFlu;
+        cvToFlu << 0.0, 0.0, 1.0,
+                   -1.0, 0.0, 0.0,
+                    0.0, -1.0, 0.0;
+        const Eigen::Matrix3d RcwCv = Tcw.block<3, 3>(0, 0);
+        const Eigen::Matrix3d RcamWorldFlu = RcwCv.transpose() * cvToFlu.transpose();
+        const Eigen::RowVector3d cameraRotationRow = RcamWorldFlu.row(1);
         for (size_t k = 0; k < refPath.size(); ++k) {
             Eigen::Vector4d world(refPath[k][0], refPath[k][1], refPath[k][2],
                                   1.0);
@@ -185,6 +192,9 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
                 -yLeft / std::max(depth * mImpl->fovXHalfTan, 1e-6));
             waypointInput[k * 6 + 2] = static_cast<float>(
                 -zUp / std::max(depth * fovYHalfTan, 1e-6));
+            waypointInput[k * 6 + 3] = static_cast<float>(cameraRotationRow.x());
+            waypointInput[k * 6 + 4] = static_cast<float>(cameraRotationRow.y());
+            waypointInput[k * 6 + 5] = static_cast<float>(cameraRotationRow.z());
         }
 
         std::vector<float> repeatedFeatures(refPath.size() * featureCount);

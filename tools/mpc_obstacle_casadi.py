@@ -410,7 +410,7 @@ def build_parser():
     parser.add_argument(
         "--checkpoint",
         default=os.path.join(
-            default_depth2cost_root, "exps/depth2cost/run6/model_final.pth"
+            default_depth2cost_root, "exps/depth2cost/run8/model_final.pth"
         ),
     )
     parser.add_argument("--onnx_dir", default=os.path.join(os.path.dirname(__file__), "../models"))
