@@ -1,51 +1,15 @@
 #include "AvoidanceStateMachine.h"
 #include "ParameterManager.h"
-#include <array>
+#include <algorithm>
 #include <chrono>
-#include <cstring>
+#include <cv_bridge/cv_bridge.hpp>
 #include <functional>
-#include <sensor_msgs/msg/point_field.hpp>
-#include <std_msgs/msg/color_rgba.hpp>
-
-namespace {
-void ToPointCloud2(const pcl::PointCloud<pcl::PointXYZRGB> &cloud,
-                   sensor_msgs::msg::PointCloud2 &msg) {
-    msg.height = 1;
-    msg.width = cloud.size();
-    msg.is_bigendian = false;
-    msg.is_dense = cloud.is_dense;
-    msg.point_step = 16;
-    msg.row_step = msg.point_step * msg.width;
-    msg.fields.resize(4);
-
-    const std::array<std::string, 4> names = {"x", "y", "z", "rgb"};
-    for (size_t i = 0; i < names.size(); ++i) {
-        msg.fields[i].name = names[i];
-        msg.fields[i].offset = static_cast<uint32_t>(i * 4);
-        msg.fields[i].datatype = sensor_msgs::msg::PointField::FLOAT32;
-        msg.fields[i].count = 1;
-    }
-
-    msg.data.resize(msg.row_step);
-    for (size_t i = 0; i < cloud.size(); ++i) {
-        const auto &point = cloud[i];
-        const uint32_t rgb = (static_cast<uint32_t>(point.r) << 16) |
-                             (static_cast<uint32_t>(point.g) << 8) |
-                             static_cast<uint32_t>(point.b);
-        float rgbFloat = 0.0f;
-        std::memcpy(&rgbFloat, &rgb, sizeof(rgbFloat));
-        const std::array<float, 4> values = {point.x, point.y, point.z,
-                                             rgbFloat};
-        std::memcpy(msg.data.data() + i * msg.point_step, values.data(),
-                    msg.point_step);
-    }
-}
-} // namespace
+#include <stdexcept>
 
 AvoidanceStateMachine::AvoidanceStateMachine(
     const rclcpp::Node::SharedPtr &nodeHandle)
     : mNodeHandle(nodeHandle), mVecStateQuad(10), mStateProcess(INIT),
-      mbIsReceiveOdom(false), mCogFilter(10, 0.8) {
+      mbIsReceiveOdom(false), mCogFilter(10, 0.8), mbHasLatestDepth(false) {
     SetupMPC();
     InitCircleState();
     SetupROS();
@@ -110,10 +74,8 @@ void AvoidanceStateMachine::SetupMPC() {
         Param::GetConParam().aMinZ, Param::GetConParam().aMaxZ,
         Param::GetConParam().aMaxXy, Param::GetConParam().aMaxYawDot);
     mHighLvlMpc.SetDroneRadius(Param::GetConParam().droneRadius);
-    mParamSafteyDistance = Param::GetConParam().safetyDistance;
     mSpeed = Param::GetConParam().speed;
     mParamMPCMaxIter = Param::GetConParam().maxIter;
-    mParamNearestPointSum = Param::GetConParam().nearestPointSum;
     mHeight = Param::GetTaskParam().height;
 
     mParamIsUseOdomEstimate = Param::GetConParam().useOdomEst;
@@ -125,9 +87,23 @@ void AvoidanceStateMachine::SetupMPC() {
     }
     mParamSlowDownKp = Param::GetConParam().slowDownKp;
     mParamSlowDownKd = Param::GetConParam().slowDownKd;
+
+    const auto &con = Param::GetConParam();
+    if (!mDepthCostInference.Initialize(
+            con.depthCostCnnPath, con.depthCostMlpPath, con.depthCostImageWidth,
+            con.depthCostImageHeight, con.depthCostSuperResolution,
+            con.depthCostMinDepth, con.depthCostMaxDepth,
+            con.depthCostFovXHalfTan)) {
+        RCLCPP_FATAL(mNodeHandle->get_logger(),
+                     "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
+        throw std::runtime_error("failed to initialize depth2cost ONNX models");
+    }
 }
 void AvoidanceStateMachine::SetupROS() {
     using std::placeholders::_1;
+    const auto status_qos = rclcpp::QoS(50).best_effort();
+    const auto depth_qos = rclcpp::SensorDataQoS();
+
     mPubCmd = mNodeHandle->create_publisher<quadrotor_msgs::msg::Command>(
         "/bfctrl/cmd", rclcpp::QoS(100));
     mPubTakeoffLand =
@@ -135,16 +111,8 @@ void AvoidanceStateMachine::SetupROS() {
             "/bfctrl/takeoff_land", rclcpp::QoS(200));
     mPubTrajVis = mNodeHandle->create_publisher<nav_msgs::msg::Path>(
         "Path", rclcpp::QoS(100));
-    mPubObstacle =
-        mNodeHandle->create_publisher<visualization_msgs::msg::Marker>(
-            "obstacle", rclcpp::QoS(100));
-    if (Param::GetperceptionParam().visualize) {
-        mPubPtCloud =
-            mNodeHandle->create_publisher<sensor_msgs::msg::PointCloud2>(
-                "point_cloud", rclcpp::QoS(10));
-    }
     mSubOdom = mNodeHandle->create_subscription<nav_msgs::msg::Odometry>(
-        "/bfctrl/local_odom", rclcpp::QoS(50),
+        "/bfctrl/local_odom", status_qos,
         std::bind(&AvoidanceStateMachine::OdomCallback, this, _1));
     mSubIMU = mNodeHandle->create_subscription<sensor_msgs::msg::Imu>(
         "/mavros/imu/data", rclcpp::QoS(50),
@@ -155,10 +123,10 @@ void AvoidanceStateMachine::SetupROS() {
             std::bind(&AvoidanceStateMachine::GlobalGoalCallback, this, _1));
     mSubQuadStatue =
         mNodeHandle->create_subscription<quadrotor_msgs::msg::BfctrlStatue>(
-            "/bfctrl/statue", rclcpp::QoS(50),
+            "/bfctrl/statue", status_qos,
             std::bind(&AvoidanceStateMachine::QuadStatueCallback, this, _1));
     mSubDepth = mNodeHandle->create_subscription<sensor_msgs::msg::Image>(
-        "/depth", rclcpp::QoS(5),
+        "/depth", depth_qos,
         std::bind(&AvoidanceStateMachine::DepthCallback, this, _1));
 
     mTimer = mNodeHandle->create_wall_timer(
@@ -211,15 +179,8 @@ void AvoidanceStateMachine::IMUCallback(
 }
 void AvoidanceStateMachine::DepthCallback(
     const sensor_msgs::msg::Image::ConstSharedPtr msg) {
-    double dt = mNodeHandle->now().seconds() - mTimePos;
-    Eigen::Vector3d pos = mPos;
-    if (mParamIsUseOdomEstimate) {
-        pos = mPos + mVel * dt + 0.5 * mAcc * dt * dt;
-    }
-    Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
-    Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
-    Twb.block<3, 1>(0, 3) = pos;
-    mKeyFrameMap.AddVertex(Twb, msg);
+    mLatestDepthImage = cv_bridge::toCvCopy(msg)->image.clone();
+    mbHasLatestDepth = true;
 }
 void AvoidanceStateMachine::GlobalGoalCallback(
     const geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
@@ -259,53 +220,37 @@ void AvoidanceStateMachine::GetCurStateQuad(double curTime) {
     mVecStateQuad[8] = mAcc.y();
     mVecStateQuad[9] = mAcc.z();
 }
-bool AvoidanceStateMachine::ProcessWaypoints(ObstacleList &obstacles) {
-    obstacles.clear();
-    bool needReplan = false;
-    obstacles.resize(mMpcN);
-    Eigen::Matrix4d Twb;
-    Twb << mQuat.toRotationMatrix(), mPos, 0, 0, 0, 1;
-    for (int i = 0; i < mMpcN; i++) {
-        Eigen::Vector3d pi(mRefPath[i][0], mRefPath[i][1], mRefPath[i][2]);
-        std::vector<double> distances;
-        std::vector<Eigen::Vector3d> closest_pts;
-        mKeyFrameMap.QueryNearest(pi, mParamNearestPointSum, closest_pts,
-                                  distances);
-        for (int obstacle_index = 0; obstacle_index < mParamNearestPointSum;
-             obstacle_index++) {
-            if (obstacle_index < closest_pts.size()) {
-                obstacles[i].emplace_back(
-                    static_cast<double>(closest_pts[obstacle_index].x()),
-                    static_cast<double>(closest_pts[obstacle_index].y()),
-                    static_cast<double>(closest_pts[obstacle_index].z()));
-            } else {
-                RCLCPP_WARN(mNodeHandle->get_logger(),
-                            "\033[95m[MPC]\033[0m No enough points in the map.");
-                obstacles[i].emplace_back(10000, 10000, 10000);
-            }
-        }
-        if (distances.size() == 0 ||
-            std::sqrt(distances[0]) <= mParamSafteyDistance) {
-            needReplan = true;
-        }
+bool AvoidanceStateMachine::QueryDepthCostCoefficients(
+    std::vector<double> &coefficients) {
+    if (!mbHasLatestDepth) {
+        RCLCPP_WARN(mNodeHandle->get_logger(),
+                    "\033[95m[MPC]\033[0m No depth image yet; skip MPC solve.");
+        return false;
     }
 
-    return needReplan;
+    Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+    Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
+    Twb.block<3, 1>(0, 3) = mPos;
+    Eigen::Matrix4d Twc = Twb * Param::GetperceptionParam().Tbc;
+    Eigen::Matrix4d Tcw = Twc.inverse();
+    if (!mDepthCostInference.Query(mLatestDepthImage, Tcw, mRefPath,
+                                   coefficients)) {
+        RCLCPP_ERROR(mNodeHandle->get_logger(),
+                     "\033[95m[MPC]\033[0m Depth cost inference failed.");
+        return false;
+    }
+    return true;
 }
+
 std::vector<double>
-AvoidanceStateMachine::GetRefStates(const ObstacleList &obstacles) {
+AvoidanceStateMachine::GetRefStates(const std::vector<double> &coefficients) {
     std::vector<double> vecRefStates = mVecStateQuad;
     for (int i = 0; i < mMpcN; i++) {
         vecRefStates.insert(vecRefStates.end(), mRefPath[i].begin(),
                             mRefPath[i].end());
     }
-    for (int i = 0; i < mMpcN; i++) {
-        for (const Eigen::Vector3d &obstacle : obstacles[i]) {
-            vecRefStates.push_back(obstacle.x());
-            vecRefStates.push_back(obstacle.y());
-            vecRefStates.push_back(obstacle.z());
-        }
-    }
+    vecRefStates.insert(vecRefStates.end(), coefficients.begin(),
+                        coefficients.end());
     std::vector<double> vecTarget = mRefPath.back();
     double targetdX = mSpeed * mMpcT - std::max(0., vecTarget[0] - mPos.x());
     targetdX = std::max(0., targetdX);
@@ -313,30 +258,6 @@ AvoidanceStateMachine::GetRefStates(const ObstacleList &obstacles) {
     vecTarget[1] = 0.;
     vecRefStates.insert(vecRefStates.end(), vecTarget.begin(), vecTarget.end());
     return vecRefStates;
-}
-
-bool AvoidanceStateMachine::PlanWapionts() {
-    bool isSafety = true;
-    for (int ptIndex = 0; ptIndex < 1; ptIndex++) {
-        Eigen::Vector3d p1(mRefPath[ptIndex][0], mRefPath[ptIndex][1],
-                           mRefPath[ptIndex][2]);
-        double nearestPts = mKeyFrameMap.GetNearestDistance(p1);
-        if (nearestPts > mParamSafteyDistance) {
-            continue;
-        }
-        std::vector<Eigen::Vector3d> edgePts;
-        std::vector<double> distances;
-        mKeyFrameMap.QueryNearest(p1, 1, edgePts, distances, true);
-        if (edgePts.empty()) {
-            isSafety = false;
-            continue;
-        }
-        mRefPath[ptIndex][0] = edgePts[0].x();
-        mRefPath[ptIndex][1] = edgePts[0].y();
-        mRefPath[ptIndex][2] = edgePts[0].z();
-        isSafety = true;
-    }
-    return isSafety;
 }
 
 void AvoidanceStateMachine::Step() {
@@ -390,12 +311,12 @@ void AvoidanceStateMachine::Step() {
         for (int iter = 0; iter < mParamMPCMaxIter; iter++) {
             double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
-            isSafety = PlanWapionts();
-            bool needReplan = ProcessWaypoints(mVecObstacles);
-            if (!needReplan && iter > 0 && isSafety) {
+            std::vector<double> sdfCoefficients;
+            if (!QueryDepthCostCoefficients(sdfCoefficients)) {
+                isSafety = false;
                 break;
             }
-            std::vector<double> vecRefStates = GetRefStates(mVecObstacles);
+            std::vector<double> vecRefStates = GetRefStates(sdfCoefficients);
             mHighLvlMpc.Solve(vecRefStates, u, x0Array, iter == 0);
             for (int i = 0; i < mMpcN; i++) {
                 mRefPath[i].clear();
@@ -423,10 +344,6 @@ void AvoidanceStateMachine::Step() {
             mPubTakeoffLand->publish(msg);
         }
     }
-    }
-    if (Param::GetperceptionParam().visualize) {
-        PtCloudVisualization();
-        ObstacleVisualization(mVecObstacles);
     }
 }
 void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
@@ -478,55 +395,6 @@ void AvoidanceStateMachine::PathVisualization(
     mPubTrajVis->publish(msg);
 }
 
-void AvoidanceStateMachine::PtCloudVisualization() {
-    sensor_msgs::msg::PointCloud2 msg;
-    pcl::PointCloud<pcl::PointXYZRGB> ptCloud = mKeyFrameMap.GetPtCloud();
-    if (ptCloud.empty()) {
-        return;
-    }
-    ToPointCloud2(ptCloud, msg);
-    msg.header.stamp = mNodeHandle->now();
-    msg.header.frame_id = "world";
-    mPubPtCloud->publish(msg);
-}
-
-void AvoidanceStateMachine::ObstacleVisualization(
-    const ObstacleList &obstacles) {
-    if (obstacles.empty()) {
-        return;
-    }
-    sensor_msgs::msg::PointCloud2 msg;
-    visualization_msgs::msg::Marker marker;
-    marker.header.frame_id = "world";
-    marker.header.stamp = mNodeHandle->now();
-    marker.ns = "obstacle";
-    marker.id = 0;
-    marker.type = visualization_msgs::msg::Marker::POINTS;
-    marker.action = visualization_msgs::msg::Marker::ADD;
-    marker.pose.orientation.w = 1.0;
-    marker.scale.x = 0.1;
-    marker.scale.y = 0.1;
-    marker.color.r = 1.0;
-    marker.color.a = 1.0;
-    int index = 0;
-    for (const std::list<Eigen::Vector3d> &obstacle : obstacles) {
-        std_msgs::msg::ColorRGBA color;
-        color.a = 1.0;
-        color.r = 1.0 - index / obstacles.size();
-        color.g = index / obstacles.size();
-        color.b = 0.5;
-        index++;
-        for (const Eigen::Vector3d &point : obstacle) {
-            geometry_msgs::msg::Point p;
-            p.x = point.x();
-            p.y = point.y();
-            p.z = point.z();
-            marker.points.push_back(p);
-            marker.colors.push_back(color);
-        }
-    }
-    mPubObstacle->publish(marker);
-}
 geometry_msgs::msg::Quaternion
 AvoidanceStateMachine::GetQuatFromAcc(double accx, double accy, double accz,
                                       double yaw) {

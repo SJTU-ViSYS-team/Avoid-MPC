@@ -10,20 +10,7 @@ public:
     }
     struct PerceptionParam {
         bool visualize;
-        double fx;
-        double fy;
-        double cx;
-        double cy;
-        double pixel2Meter;
-        double depthMax;
-        double depthMin;
-        double resizeScale;
-        double resizeCols;
-        double resizeRows;
         Eigen::Matrix4d Tbc;
-        double keyframeDistanceTh;
-        int keyframeCountTh;
-        int maxFrameCount;
     };
     struct ConParam {
         double dt;
@@ -31,14 +18,11 @@ public:
         double conDt;
         int maxIter;
         double speed;
-        int nearestPointSum;
         std::vector<double> weights;
         std::vector<double> gains;
         std::vector<double> taus;
         std::string soPath;
         double droneRadius;
-
-        double safetyDistance;
 
         double aMinZ;
         double aMaxZ;
@@ -52,6 +36,15 @@ public:
 
         double slowDownKp;
         double slowDownKd;
+
+        std::string depthCostCnnPath;
+        std::string depthCostMlpPath;
+        int depthCostImageWidth;
+        int depthCostImageHeight;
+        int depthCostSuperResolution;
+        double depthCostMinDepth;
+        double depthCostMaxDepth;
+        double depthCostFovXHalfTan;
     };
     struct TaskParam {
         std::string task;

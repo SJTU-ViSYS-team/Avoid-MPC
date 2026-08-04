@@ -37,18 +37,6 @@ void ParameterManager::SetupPerceptionParam(
             perception.Tbc(i, j) = matTbc[i * 4 + j];
         }
     }
-    ReadParam(nodeHandle, "fx", perception.fx, 0.0);
-    ReadParam(nodeHandle, "fy", perception.fy, 0.0);
-    ReadParam(nodeHandle, "cx", perception.cx, 0.0);
-    ReadParam(nodeHandle, "cy", perception.cy, 0.0);
-    ReadParam(nodeHandle, "pixel2meter", perception.pixel2Meter, 1.0);
-    ReadParam(nodeHandle, "depth_max", perception.depthMax, 0.0);
-    ReadParam(nodeHandle, "depth_min", perception.depthMin, 0.0);
-    ReadParam(nodeHandle, "resize_scale", perception.resizeScale, 1.0);
-    ReadParam(nodeHandle, "keyframe_th_dist", perception.keyframeDistanceTh,
-              0.0);
-    ReadParam(nodeHandle, "keyframe_th_count", perception.keyframeCountTh, 0);
-    ReadParam(nodeHandle, "max_frame_count", perception.maxFrameCount, 0);
 }
 void ParameterManager::SetupConParam(
     const rclcpp::Node::SharedPtr &nodeHandle) {
@@ -56,7 +44,6 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "mpc_T", con.T, 0.0);
     ReadParam(nodeHandle, "con_dt", con.conDt, 0.0);
     ReadParam(nodeHandle, "mpc_max_iter", con.maxIter, 0);
-    ReadParam(nodeHandle, "nearest_point_num", con.nearestPointSum, 0);
     const std::vector<std::string> weightsName = {
         "goal_p_x", "goal_p_y", "goal_p_z", "goal_yaw",  "goal_v_x",
         "goal_v_y", "goal_v_z", "goal_a_x", "goal_a_y",  "goal_a_z",
@@ -88,7 +75,6 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "speed", con.speed, 0.0);
     ReadParam(nodeHandle, "mpc_so", con.soPath, std::string());
     ReadParam(nodeHandle, "drone_radius", con.droneRadius, 0.0);
-    ReadParam(nodeHandle, "safety_distance", con.safetyDistance, 0.0);
     ReadParam(nodeHandle, "a_min_z", con.aMinZ, 0.0);
     ReadParam(nodeHandle, "a_max_z", con.aMaxZ, 0.0);
     ReadParam(nodeHandle, "a_max_xy", con.aMaxXy, 0.0);
@@ -101,6 +87,19 @@ void ParameterManager::SetupConParam(
 
     ReadParam(nodeHandle, "slow_down_kp", con.slowDownKp, 0.0);
     ReadParam(nodeHandle, "slow_down_kd", con.slowDownKd, 0.0);
+
+    ReadParam(nodeHandle, "depth_cost_cnn_onnx", con.depthCostCnnPath,
+              std::string());
+    ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,
+              std::string());
+    ReadParam(nodeHandle, "depth_cost_image_width", con.depthCostImageWidth, 16);
+    ReadParam(nodeHandle, "depth_cost_image_height", con.depthCostImageHeight, 12);
+    ReadParam(nodeHandle, "depth_cost_super_resolution",
+              con.depthCostSuperResolution, 2);
+    ReadParam(nodeHandle, "depth_cost_min_depth", con.depthCostMinDepth, 1.0);
+    ReadParam(nodeHandle, "depth_cost_max_depth", con.depthCostMaxDepth, 10.0);
+    ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
+              con.depthCostFovXHalfTan, 1.0);
     RCLCPP_INFO(nodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Read con config file at %s",
                 con.soPath.c_str());

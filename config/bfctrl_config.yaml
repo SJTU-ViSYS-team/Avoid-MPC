@@ -12,7 +12,7 @@ bfctrl:
 
     use_global_odom: false
     no_odom: false
-    no_RC_mode: false
+    no_RC_mode: true
     hover_mode: "position"
 
     rc_reverse_roll: false
@@ -23,7 +23,7 @@ bfctrl:
     gear_channal: 5
 
     auto_takeoff_enable: true
-    auto_takeoff_height: 0.1
+    auto_takeoff_height: 1.5
     auto_takeoff_speed: 1.0
 
     thrust_est_update: false

@@ -1,44 +1,39 @@
-# Find casadi package
-find_path(Casadi_INCLUDE_DIR casadi/casadi.hpp
-    PATHS
-    $ENV{CASADI_ROOT}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../thirdparty/include
-    /home/zlz/local/casadi/include
-    /home/zlz/casadi
-    /usr/local/include
-    /usr/include
-    /use/include
-)
+include(FindPackageHandleStandardArgs)
 
-find_library(Casadi_LIBRARY NAMES casadi
-    PATHS
-    $ENV{CASADI_ROOT}/lib
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../thirdparty/lib/
-    /home/zlz/local/casadi/lib
-    /home/zlz/casadi/build/lib
-    /usr/local/lib
-    /usr/lib
-    /use/lib
-)
-
-# Check if casadi is found
-if(Casadi_INCLUDE_DIR AND Casadi_LIBRARY)
-    set(Casadi_FOUND TRUE)
-else()
-    set(Casadi_FOUND FALSE)
+set(_CASADI_HINTS)
+if(DEFINED ENV{CASADI_ROOT})
+  list(APPEND _CASADI_HINTS "$ENV{CASADI_ROOT}")
 endif()
+if(DEFINED ENV{HOME})
+  list(APPEND _CASADI_HINTS
+    "$ENV{HOME}/local/casadi"
+    "$ENV{HOME}/casadi"
+  )
+endif()
+list(APPEND _CASADI_HINTS
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../thirdparty"
+  "/usr/local"
+  "/usr"
+)
 
-# Provide information about casadi
+find_path(Casadi_INCLUDE_DIR
+  NAMES casadi/casadi.hpp
+  HINTS ${_CASADI_HINTS}
+  PATH_SUFFIXES include
+)
+
+find_library(Casadi_LIBRARY
+  NAMES casadi
+  HINTS ${_CASADI_HINTS}
+  PATH_SUFFIXES lib lib64 build/lib
+)
+
+find_package_handle_standard_args(Casadi
+  REQUIRED_VARS Casadi_INCLUDE_DIR Casadi_LIBRARY
+)
+
 if(Casadi_FOUND)
-    message(STATUS "Found casadi:")
-    message(STATUS "  Include: ${Casadi_INCLUDE_DIR}")
-    message(STATUS "  Library: ${Casadi_LIBRARY}")
-else()
-    message(FATAL_ERROR "casadi not found!")
+  message(STATUS "Found CasADi:")
+  message(STATUS "  Include: ${Casadi_INCLUDE_DIR}")
+  message(STATUS "  Library: ${Casadi_LIBRARY}")
 endif()
-
-# Set include directories
-include_directories(${Casadi_INCLUDE_DIR})
-
-# Set libraries
-set(LIBS ${Casadi_LIBRARY})

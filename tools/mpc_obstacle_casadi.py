@@ -1,69 +1,41 @@
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
 import casadi as ca
 import numpy as np
-from os import system
-import os
-from matplotlib import pyplot as plt
-
-from mpl_toolkits.mplot3d import Axes3D
-
-import time
-from sklearn.neighbors import KDTree
 import yaml
-import math
 
 
 class high_lvl_mpc:
-    """
-    MPC with high-level decision variables
-    """
+    """High-level quadrotor MPC using NN-predicted local SDF coefficients."""
 
-    def __init__(
-        self,
-        T,
-        dt,
-        nearest_point_conut=3,
-        so_path="./nmpc.so",
-        use_drag_coefficient=False,
-    ):
-        """
-        Nonlinear MPC for quadrotor control
-        """
+    def __init__(self, T, dt, so_path="./nmpc.so", use_drag_coefficient=False):
         self.so_path = so_path
-
-        # Time constant
         self._T = T
         self._dt = dt
         self._N = int(self._T / self._dt)
-        self.nearest_point_conut = nearest_point_conut
-        # Gravity
         self._gz = 9.81
-        #
-        # state dimension (px, py, pz, yaw          # quadrotor position
-        #                  vx, vy, vz,
-        #                  ax, ay, az)           # quadrotor linear velocity
+
+        # state: px, py, pz, yaw, vx, vy, vz, ax, ay, az
         self._s_dim = 10
-        # action dimensions (ax_cmd, ay_cmd, az_cmd, yaw_cmd)
+        # control: ax_cmd, ay_cmd, az_cmd, yaw_dot
         self._u_dim = 4
-        self._obstacle_dim = 3
+        # a2x, a1x, a2y, a1y, a2z, a1z, b
+        self._coeff_dim = 7
         self._weights_dim = self._s_dim * 2 + self._u_dim + 1
         self._initDynamics(use_drag_coefficient)
 
     def _initDynamics(self, use_drag_coefficient=False):
-        # # # # # # # # # # # # # # # # # # #
-        # ---------- Input states -----------
-        # # # # # # # # # # # # # # # # # # #
-
         px, py, pz = ca.SX.sym("px"), ca.SX.sym("py"), ca.SX.sym("pz")
         yaw = ca.SX.sym("yaw")
-        #
         vx, vy, vz = ca.SX.sym("vx"), ca.SX.sym("vy"), ca.SX.sym("vz")
         ax, ay, az = ca.SX.sym("ax"), ca.SX.sym("ay"), ca.SX.sym("az")
-        # -- conctenated vector
         self._x = ca.vertcat(px, py, pz, yaw, vx, vy, vz, ax, ay, az)
-
-        # # # # # # # # # # # # # # # # # # #
-        # --------- Control Command ------------
-        # # # # # # # # # # # # # # # # # # #
 
         ax_cmd, ay_cmd, az_cmd = (
             ca.SX.sym("ax_cmd"),
@@ -71,28 +43,25 @@ class high_lvl_mpc:
             ca.SX.sym("az_cmd"),
         )
         yaw_dot = ca.SX.sym("yaw_dot")
-        # -- conctenated vector
         self._u = ca.vertcat(ax_cmd, ay_cmd, az_cmd, yaw_dot)
-        P = ca.SX.sym(
-            "P",
+
+        p_dim = (
             self._s_dim
             + self._s_dim * self._N
-            + self.nearest_point_conut * self._obstacle_dim * self._N
+            + self._coeff_dim * self._N
             + self._s_dim
             + self._u_dim * 2
             + self._weights_dim
-            + 1,
+            + 1
         )
-        # init pose + reference waypoint* N + nearest obstacle point* N+ target state + weight+drone_radius
+        P = ca.SX.sym("P", p_dim)
 
-        # # # # # # # # # # # # # # # # # # #
-        # --------- System Dynamics ---------
-        # # # # # # # # # # # # # # # # # # #
         gain_start_index = -self._u_dim * 2 - self._weights_dim - 1
         tau_start_index = gain_start_index + self._u_dim
         gain = P[gain_start_index: gain_start_index + self._u_dim]
         tau = P[tau_start_index: tau_start_index + self._u_dim]
-        if use_drag_coefficient:  # Greatly increases solution time
+
+        if use_drag_coefficient:
             rotmat = self.acc2rotmat(ca.vertcat(ax, ay, az + self._gz), yaw)
             air_drag = (
                 rotmat
@@ -100,9 +69,9 @@ class high_lvl_mpc:
                 * rotmat.T
                 * ca.vertcat(vx, vy, vz)
             )
-
         else:
             air_drag = ca.vertcat(0, 0, 0)
+
         x_dot = ca.vertcat(
             vx,
             vy,
@@ -111,11 +80,6 @@ class high_lvl_mpc:
             ax - air_drag[0],
             ay - air_drag[1],
             az - air_drag[2],
-            # (gain[0] * ax_cmd - ax) * tau[0],
-            # (gain[1] * ay_cmd - ay) * tau[1],
-            # (gain[2] * az_cmd - self._gz - az) * tau[2],
-            # The gain parameter significantly affects the operational efficiency.
-            # We recommend incorporating it directly into the code during the build process for deployment
             (ax_cmd - ax) * tau[0],
             (ay_cmd - ay) * tau[1],
             (az_cmd - self._gz - az) * tau[2],
@@ -127,108 +91,66 @@ class high_lvl_mpc:
             ["x", "u", "tau", "gain"],
             ["ode"],
         )
-        # # Fold
+
         F = self.sys_dynamics(self._dt)
         X = ca.SX.sym("X", self._s_dim, self._N + 1)
         U = ca.SX.sym("U", self._u_dim, self._N)
-        self.init_pose = P[0: self._s_dim]
 
+        self.init_pose = P[0: self._s_dim]
         self.ref_traj = P[self._s_dim: self._s_dim + self._s_dim * self._N]
-        obstacle_start_index = self._s_dim + self._s_dim * self._N
-        obstacle_size = self.nearest_point_conut * self._obstacle_dim * self._N
-        self.obstacles = P[obstacle_start_index: obstacle_start_index + obstacle_size]
-        tartget_start_index = obstacle_start_index + obstacle_size
-        self.target = P[tartget_start_index: tartget_start_index + self._s_dim]
+        coeff_start_index = self._s_dim + self._s_dim * self._N
+        coeff_size = self._coeff_dim * self._N
+        self.sdf_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
+        target_start_index = coeff_start_index + coeff_size
+        self.target = P[target_start_index: target_start_index + self._s_dim]
+
         weights = P[-self._weights_dim - 1: -1]
         self._Q_goal = ca.diag(weights[0: self._s_dim])
-        self._Q_pen = ca.diag(weights[self._s_dim: self._s_dim + self._s_dim])
-        self._Q_u = ca.diag(
-            weights[self._s_dim * 2: self._s_dim * 2 + self._u_dim])
-        self._Q_colide = ca.diag(weights[-4:-1])
+        self._Q_pen = ca.diag(weights[self._s_dim: self._s_dim * 2])
+        self._Q_u = ca.diag(weights[self._s_dim * 2: self._s_dim * 2 + self._u_dim])
         self.avoidance_lambda = weights[-1]
-        self.drone_ridius = P[-1]
-        # # # # # # # # # # # # # # # # # # # #
-        # # ---- Non-linear Optimization -----
-        # # # # # # # # # # # # # # # # # # # #
-        self.nlp_w = []  # nlp variables
-        self.mpc_obj = 0  # objective
-        self.nlp_g = []  # constraint functions
-        fMap = F.map(self._N, "openmp")  # parallel
+        self.drone_radius = P[-1]
+
+        self.nlp_w = [X[:, 0]]
+        self.nlp_g = [X[:, 0] - P[0: self._s_dim]]
+        self.mpc_obj = 0
+        fMap = F.map(self._N, "openmp")
         X_next = fMap(X[:, : self._N], U, tau, gain)
-        self.nlp_w += [X[:, 0]]
-        # # starting point.
-        self.nlp_g += [X[:, 0] - P[0: self._s_dim]]
-        step_weight = 1.0
+
         for k in range(self._N):
-            #
             self.nlp_w += [U[:, k]]
-            vi = X[4:7, k + 1]
-            # cost for tracking the goal position
-            cost_goal_k, cost_gap_k, cost_collide_k = 0, 0, 0
-            if k >= self._N - 1:  # The goal postion.
+            if k >= self._N - 1:
                 delta_s_k = X[:, k + 1] - self.target
                 cost_goal_k = delta_s_k.T @ self._Q_goal @ delta_s_k
+                cost_gap_k = 0
             else:
                 ref_index = self._s_dim * k
                 x_target = self.ref_traj[ref_index: ref_index + self._s_dim]
-                cos_yaw = ca.cos(x_target[3])
-                sin_yaw = ca.sin(-x_target[3])
-                rot = ca.SX.eye(self._s_dim)
-                rot[0, 0] = cos_yaw
-                rot[0, 1] = -sin_yaw
-                rot[1, 0] = sin_yaw
-                rot[1, 1] = cos_yaw
-
-                rot[4, 4] = cos_yaw
-                rot[4, 5] = -sin_yaw
-                rot[5, 4] = sin_yaw
-                rot[5, 5] = cos_yaw
-                obstacle_index = self.nearest_point_conut * self._obstacle_dim * k
-                for d_index in range(
-                    0, self.nearest_point_conut * self._obstacle_dim, self._obstacle_dim
-                ):
-                    p_obstacle = self.obstacles[
-                        obstacle_index
-                        + d_index: obstacle_index
-                        + d_index
-                        + self._obstacle_dim
-                    ]
-                    vec2obstacle = p_obstacle - X[0:3, k + 1]
-                    viToObstacle = ca.dot(
-                        vi, vec2obstacle / ca.norm_2(vec2obstacle))
-                    viToObstacle = ca.norm_2(viToObstacle)
-                    dist = ca.norm_2(vec2obstacle) - self.drone_ridius
-                    cost_collide_k += (
-                        self.avoidance_lambda * self.softplus(
-                            dist * -32) * viToObstacle
-                    )
-
+                rot = self.yaw_weight_rotation(x_target[3])
                 delta_p_k = X[:, k + 1] - x_target
-                cost_gap_k = (
-                    rot @ delta_p_k).T @ self._Q_pen @ (rot @ delta_p_k)
+                cost_goal_k = 0
+                cost_gap_k = (rot @ delta_p_k).T @ self._Q_pen @ (rot @ delta_p_k)
+
+            coeff_index = self._coeff_dim * k
+            coeff = self.sdf_coeffs[coeff_index: coeff_index + self._coeff_dim]
+            waypoint = self.ref_traj[self._s_dim * k: self._s_dim * k + self._s_dim]
+            sdf = self.eval_quadratic_sdf(X[0:3, k + 1], waypoint[0:3], coeff)
+            violation = ca.fmax(0, self.drone_radius - sdf)
+            cost_collide_k = self.avoidance_lambda * violation * violation
+
             delta_u_k = U[:, k] - [0, 0, self._gz, 0.0]
             cost_u_k = delta_u_k.T @ self._Q_u @ delta_u_k
+            self.mpc_obj += cost_goal_k + cost_u_k + cost_gap_k + cost_collide_k
 
-            self.mpc_obj = (
-                self.mpc_obj + cost_goal_k + cost_u_k + cost_gap_k + cost_collide_k
-            )
-
-            # New NLP variable for state at end of interval
             self.nlp_w += [X[:, k + 1]]
-            # Add equality constraint
             self.nlp_g += [X_next[:, k] - X[:, k + 1]]
-            step_weight *= 1.0
-        # nlp objective
+
         self.nlp_dict = {
             "f": self.mpc_obj,
             "x": ca.vertcat(*self.nlp_w),
             "p": P,
             "g": ca.vertcat(*self.nlp_g),
         }
-
-        # # # # # # # # # # # # # # # # # # #
-        # -- ipopt
-        # # # # # # # # # # # # # # # # # # #
         self.ipopt_options = {
             "verbose": False,
             "ipopt.tol": 1e-4,
@@ -238,14 +160,36 @@ class high_lvl_mpc:
             "ipopt.print_level": 0,
             "print_time": False,
         }
-        self.solver = ca.nlpsol(
-            "solver", "ipopt", self.nlp_dict, self.ipopt_options)
+        self.solver = ca.nlpsol("solver", "ipopt", self.nlp_dict, self.ipopt_options)
 
-    def sigmoid(self, x):
-        return 1 / (1 + ca.exp(-x))
+    def yaw_weight_rotation(self, yaw):
+        cos_yaw = ca.cos(yaw)
+        sin_yaw = ca.sin(-yaw)
+        rot = ca.SX.eye(self._s_dim)
+        rot[0, 0] = cos_yaw
+        rot[0, 1] = -sin_yaw
+        rot[1, 0] = sin_yaw
+        rot[1, 1] = cos_yaw
+        rot[4, 4] = cos_yaw
+        rot[4, 5] = -sin_yaw
+        rot[5, 4] = sin_yaw
+        rot[5, 5] = cos_yaw
+        return rot
 
-    def relu(self, x):
-        return ca.fmax(0, x)
+    def eval_quadratic_sdf(self, position, waypoint, coeff):
+        dx = position[0] - waypoint[0]
+        dy = position[1] - waypoint[1]
+        dz = position[2] - waypoint[2]
+        a2x, a1x, a2y, a1y, a2z, a1z, b = [coeff[i] for i in range(7)]
+        return (
+            a2x * dx * dx
+            + a1x * dx
+            + a2y * dy * dy
+            + a1y * dy
+            + a2z * dz * dz
+            + a1z * dz
+            + b
+        )
 
     def softplus(self, x):
         return ca.log(1 + ca.exp(x))
@@ -264,45 +208,44 @@ class high_lvl_mpc:
         return rotmat
 
     def GenenateSoDescription(self):
-        base_path = os.path.dirname(self.so_path)
-        base_path = os.path.join(base_path, "description")
-        if not os.path.exists(base_path):
-            os.makedirs(base_path)
-
+        base_path = os.path.join(os.path.dirname(self.so_path), "description")
+        os.makedirs(base_path, exist_ok=True)
         folder_name = self.so_path.split("/")[-1].split(".")[0]
         folder_path = os.path.join(base_path, folder_name)
         os.makedirs(folder_path, exist_ok=True)
-        description_yaml_pth = os.path.join(folder_path, "description.yaml")
-        with open(description_yaml_pth, "w") as f:
-            description = {
-                "date": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
-                "s_dim": self._s_dim,
-                "u_dim": self._u_dim,
-                "obstacle_dim": self._obstacle_dim,
-                "weights_dim": self._weights_dim,
-                "T": self._T,
-                "dt": self._dt,
-                "nearest_point_conut": self.nearest_point_conut,
-            }
-            yaml.dump(description, f)
-        os.system(f"cp {__file__} {folder_path}")
+        with open(os.path.join(folder_path, "description.yaml"), "w") as f:
+            yaml.dump(
+                {
+                    "date": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+                    "s_dim": self._s_dim,
+                    "u_dim": self._u_dim,
+                    "coeff_dim": self._coeff_dim,
+                    "weights_dim": self._weights_dim,
+                    "T": self._T,
+                    "dt": self._dt,
+                    "N": self._N,
+                    "parameter_layout": (
+                        "init_state + ref_state[N] + sdf_coeff[7*N] + "
+                        "target_state + gains[4] + tau[4] + weights[25] + drone_radius"
+                    ),
+                },
+                f,
+            )
+        shutil.copy2(__file__, folder_path)
 
     def GenerateC(self):
         so_path_folder = os.path.dirname(self.so_path)
-        if not os.path.exists(so_path_folder):
-            os.makedirs(so_path_folder)
-        self.solver = ca.nlpsol(
-            "solver", "ipopt", self.nlp_dict, self.ipopt_options)
-        #    jit compile for speed up
+        os.makedirs(so_path_folder, exist_ok=True)
+        self.solver = ca.nlpsol("solver", "ipopt", self.nlp_dict, self.ipopt_options)
         print("Generating shared c file........")
         cname = self.solver.generate_dependencies("nmpc_v0.c")
         print("Generating shared library........")
-        system("gcc -fPIC -shared -O3 " + cname + " -o " + self.so_path)  # -O3
-        # reload compiled mpc
-        self.solver = ca.nlpsol(
-            "solver", "ipopt", self.so_path, self.ipopt_options)
-        system("rm nmpc_v0.c")
-        # Generate description file
+        subprocess.run(
+            ["gcc", "-fPIC", "-shared", "-O3", cname, "-o", self.so_path],
+            check=True,
+        )
+        self.solver = ca.nlpsol("solver", "ipopt", self.so_path, self.ipopt_options)
+        Path(cname).unlink()
         print("Generating description file........")
         self.GenenateSoDescription()
         print("Done")
@@ -310,10 +253,6 @@ class high_lvl_mpc:
     def solve(
         self, ref_states, gain, tau, weights, drone_radius, nlp_w0, lbw, ubw, lbg, ubg
     ):
-        # # # # # # # # # # # # # # # #
-        # -------- solve NLP ---------
-        # # # # # # # # # # # # # # # #
-        #
         self.sol = self.solver(
             x0=nlp_w0,
             lbx=lbw,
@@ -322,111 +261,167 @@ class high_lvl_mpc:
             lbg=lbg,
             ubg=ubg,
         )
-        #
         sol_x0 = self.sol["x"].full()
         opt_u = sol_x0[self._s_dim: self._s_dim + self._u_dim]
-
         nlp_w0 = sol_x0
-        #
         x0_array = np.reshape(
             sol_x0[: -self._s_dim], newshape=(-1, self._s_dim + self._u_dim)
         )
-
-        # return optimal action, and a sequence of predicted optimal trajectory.
         return opt_u, x0_array, nlp_w0
 
     def sys_dynamics(self, dt):
-        M = 4  # refinement
+        M = 4
         DT = dt / M
         X0 = ca.SX.sym("X", self._s_dim)
         U = ca.SX.sym("U", self._u_dim)
         tau = ca.SX.sym("tau", self._u_dim)
         gain = ca.SX.sym("gain", self._u_dim)
-        # #
         X = X0
         for _ in range(M):
-            # --------- RK4------------
             k1 = DT * self.f(X, U, tau, gain)
             k2 = DT * self.f(X + 0.5 * k1, U, tau, gain)
             k3 = DT * self.f(X + 0.5 * k2, U, tau, gain)
             k4 = DT * self.f(X + k3, U, tau, gain)
-            #
             X = X + (k1 + 2 * k2 + 2 * k3 + k4) / 6
-        # Fold
-        F = ca.Function("F", [X0, U, tau, gain], [X])
-        return F
+        return ca.Function("F", [X0, U, tau, gain], [X])
 
 
 def read_params_from_yaml(yaml_path):
-    import yaml
-
     weights = []
     tau = []
     gain = []
-    mpc_T = 0
-    mpc_dt = 0
     with open(yaml_path, "r") as f:
         files = yaml.load(f, Loader=yaml.FullLoader)
-        weights.append(files["goal_p_x"])
-        weights.append(files["goal_p_y"])
-        weights.append(files["goal_p_z"])
-        weights.append(files["goal_yaw"])
-        weights.append(files["goal_v_x"])
-        weights.append(files["goal_v_y"])
-        weights.append(files["goal_v_z"])
-        weights.append(files["goal_a_x"])
-        weights.append(files["goal_a_y"])
-        weights.append(files["goal_a_z"])
+        if "avoid_mpc" in files:
+            files = files["avoid_mpc"]["ros__parameters"]
 
-        weights.append(files["path_p_x"])
-        weights.append(files["path_p_y"])
-        weights.append(files["path_p_z"])
-        weights.append(files["path_yaw"])
-        weights.append(files["path_v_x"])
-        weights.append(files["path_v_y"])
-        weights.append(files["path_v_z"])
-        weights.append(files["path_a_x"])
-        weights.append(files["path_a_y"])
-        weights.append(files["path_a_z"])
+    for name in (
+        "goal_p_x",
+        "goal_p_y",
+        "goal_p_z",
+        "goal_yaw",
+        "goal_v_x",
+        "goal_v_y",
+        "goal_v_z",
+        "goal_a_x",
+        "goal_a_y",
+        "goal_a_z",
+        "path_p_x",
+        "path_p_y",
+        "path_p_z",
+        "path_yaw",
+        "path_v_x",
+        "path_v_y",
+        "path_v_z",
+        "path_a_x",
+        "path_a_y",
+        "path_a_z",
+        "u_a_x",
+        "u_a_y",
+        "u_a_z",
+        "u_yaw_dot",
+        "collide_lambda",
+    ):
+        weights.append(files[name])
+    for name in ("tau_a_x", "tau_a_y", "tau_a_z", "tau_yaw_dot"):
+        tau.append(files[name])
+    for name in ("gain_a_x", "gain_a_y", "gain_a_z", "gain_yaw_dot"):
+        gain.append(files[name])
 
-        weights.append(files["u_a_x"])
-        weights.append(files["u_a_y"])
-        weights.append(files["u_a_z"])
-        weights.append(files["u_yaw_dot"])
-
-        weights.append(files["collide_lambda"])
-
-        tau.append(files["tau_a_x"])
-        tau.append(files["tau_a_y"])
-        tau.append(files["tau_a_z"])
-        tau.append(files["tau_yaw_dot"])
-
-        gain.append(files["gain_a_x"])
-        gain.append(files["gain_a_y"])
-        gain.append(files["gain_a_z"])
-        gain.append(files["gain_yaw_dot"])
-
-        mpc_T = files["mpc_T"]
-        mpc_dt = files["mpc_dt"]
-        use_drag_coefficient = int(files["use_drag_coefficient"])
-        use_drag_coefficient = True if use_drag_coefficient == 1 else False
-        use_nearest_point_count = files["nearest_point_num"]
-        max_iteer_num = files["mpc_max_iter"]
-        drone_radius = files["drone_radius"]
+    use_drag_coefficient = int(files["use_drag_coefficient"]) == 1
     return (
         weights,
         tau,
         gain,
-        mpc_T,
-        mpc_dt,
+        files["mpc_T"],
+        files["mpc_dt"],
         use_drag_coefficient,
-        use_nearest_point_count,
-        max_iteer_num,
-        drone_radius,
+        files["mpc_max_iter"],
+        files["drone_radius"],
     )
 
 
+def export_split_onnx(checkpoint, output_dir, depth_h, depth_w, opset):
+    import torch
+
+    depth2cost_root = os.environ.get(
+        "DEPTH2COST_ROOT", os.path.expanduser("~/depth2cost")
+    )
+    if depth2cost_root not in sys.path:
+        sys.path.insert(0, depth2cost_root)
+    from model import DepthWaypointCostNet
+
+    os.makedirs(output_dir, exist_ok=True)
+    model = DepthWaypointCostNet().cpu()
+    ckpt = torch.load(checkpoint, map_location="cpu")
+    state_dict = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+    model.load_state_dict(state_dict, strict=False)
+    model.eval()
+
+    cnn_path = os.path.join(output_dir, "depth2cost_cnn.onnx")
+    mlp_path = os.path.join(output_dir, "depth2cost_mlp.onnx")
+    with torch.no_grad():
+        depth = torch.randn(1, 1, depth_h, depth_w)
+        torch.onnx.export(
+            model.cnn,
+            depth,
+            cnn_path,
+            input_names=["depth"],
+            output_names=["scene_feature"],
+            dynamic_axes={"depth": {0: "batch"}, "scene_feature": {0: "batch"}},
+            opset_version=opset,
+        )
+        feature = model.cnn(depth)
+        waypoint = torch.randn(1, 6)
+        torch.onnx.export(
+            model.mlp,
+            (feature, waypoint),
+            mlp_path,
+            input_names=["scene_feature", "waypoint"],
+            output_names=["sdf_coeff"],
+            dynamic_axes={
+                "scene_feature": {0: "batch"},
+                "waypoint": {0: "batch"},
+                "sdf_coeff": {0: "batch"},
+            },
+            opset_version=opset,
+        )
+    print(f"exported cnn: {cnn_path}")
+    print(f"exported mlp: {mlp_path}")
+
+
+def build_parser():
+    default_depth2cost_root = os.environ.get(
+        "DEPTH2COST_ROOT", os.path.expanduser("~/depth2cost")
+    )
+    parser = argparse.ArgumentParser(
+        description="Generate CasADi obstacle MPC and optionally export split depth2cost ONNX."
+    )
+    parser.add_argument(
+        "--yaml",
+        default=os.path.join(os.path.dirname(__file__), "../config", "mpc_parameters.yaml"),
+    )
+    parser.add_argument(
+        "--so",
+        default=os.path.join(os.path.dirname(__file__), "../so", "mpc_obstacle_v2.so"),
+    )
+    parser.add_argument("--no_generate_so", action="store_true")
+    parser.add_argument("--export_onnx", action="store_true")
+    parser.add_argument(
+        "--checkpoint",
+        default=os.path.join(
+            default_depth2cost_root, "exps/depth2cost/run6/model_final.pth"
+        ),
+    )
+    parser.add_argument("--onnx_dir", default=os.path.join(os.path.dirname(__file__), "../models"))
+    parser.add_argument("--onnx_depth_h", type=int, default=12)
+    parser.add_argument("--onnx_depth_w", type=int, default=16)
+    parser.add_argument("--opset", type=int, default=17)
+    return parser
+
+
 if __name__ == "__main__":
+    args = build_parser().parse_args()
     (
         weights,
         tau,
@@ -434,119 +429,15 @@ if __name__ == "__main__":
         mpc_T,
         mpc_dt,
         use_drag_coefficient,
-        use_nearest_point_count,
-        max_iter_num,
-        drone_radius,
-    ) = read_params_from_yaml(os.path.join(os.path.dirname(__file__), "../config", "mpc_parameters.yaml"))
-    mpc = high_lvl_mpc(
-        mpc_T,
-        mpc_dt,
-        use_nearest_point_count,
-        os.path.join(os.path.dirname(__file__), "../so", "mpc_obstacle_v2.so"),
-        use_drag_coefficient,
-    )
-    p_init = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    obstacles = []
-    for obs_z in np.linspace(0, 3, 10):
-        for theta in np.linspace(0, 2 * 3.14, 10):
-            obs_x = 0.1 * math.cos(theta) + 1.0
-            obs_y = 0.1 * math.sin(theta)
-            obs_pt = np.array([obs_x, obs_y, obs_z])
-            obstacles.append(obs_pt)
-    obstacles = np.array(obstacles)
-    obstacles_tree = KDTree(obstacles)
-    p_goal = [5.0, 0.1, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    aMaxZ = 20.0
-    aMaxXY = 10.0
-    aMaxYawDot = 10.0
-    quadU0 = [0.0, 0.0, 9.81, 0.0]
-    quadS0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    uMin = [-aMaxXY, -aMaxXY, -aMaxZ, -aMaxYawDot]
-    uMax = [aMaxXY, aMaxXY, aMaxZ, aMaxYawDot]
-    xMin = [-ca.inf for _ in range(10)]
-    xMax = [ca.inf for _ in range(10)]
-    gMin = [0 for _ in range(10)]
-    gMax = [0 for _ in range(10)]
-    nlpw0 = quadS0.copy()
-    mLbw = xMin.copy()
-    mUbw = xMax.copy()
-    mLbg = gMin.copy()
-    mUbg = gMax.copy()
-    dp = (np.array(p_goal) - np.array(p_init)) / mpc._N
-    nearest_obacle_indices = []
-    ref_traj = []
-    obstacles_list = []
-    for i in range(mpc._N):
-        pi = np.array(p_init) + i * dp
-        ref_traj += pi.tolist()
-        nearest_dist, nearest_obacle_indice_i = obstacles_tree.query(
-            [pi[0:3]], k=use_nearest_point_count
-        )
-        for obstacle_index in range(use_nearest_point_count):
-            nearest_obacle = obstacles[nearest_obacle_indice_i[0]
-                                       [obstacle_index]]
-            obstacles_list += nearest_obacle.tolist()
-            nearest_obacle_indices.append(
-                nearest_obacle_indice_i[0][obstacle_index])
-        nlpw0 += quadU0 + quadS0
-        mLbw += uMin
-        mLbw += xMin
-        mUbw += uMax
-        mUbw += xMax
-        mLbg += gMin
-        mUbg += gMax
-    mpc_p = p_init + ref_traj + obstacles_list + p_goal
-    # warm up
-    for i in range(100):
-        mpc.solve(
-            mpc_p, tau, gain, weights, drone_radius, nlpw0, mLbw, mUbw, mLbg, mUbg
-        )
-    time_cost = 0.0
+        _max_iter_num,
+        _drone_radius,
+    ) = read_params_from_yaml(args.yaml)
 
-    for i in range(max_iter_num):
-        start = time.time()
-        opt_u, x0_array, nlpw0 = mpc.solve(
-            mpc_p, tau, gain, weights, drone_radius, nlpw0, mLbw, mUbw, mLbg, mUbg
+    if args.export_onnx:
+        export_split_onnx(
+            args.checkpoint, args.onnx_dir, args.onnx_depth_h, args.onnx_depth_w, args.opset
         )
-        ref_traj = []
-        obstacles_list = []
-        need_replan = False
-        for i in range(mpc._N):
-            pi = x0_array[i, 0:10]
-            ref_traj += pi.tolist()
-            nearest_dist, nearest_obacle_indice_i = obstacles_tree.query(
-                [pi[0:3]], k=use_nearest_point_count
-            )
-            for obstacle_index in range(use_nearest_point_count):
-                nearest_obacle = obstacles[nearest_obacle_indice_i[0]
-                                           [obstacle_index]]
-                obstacles_list += nearest_obacle.tolist()
-                nearest_obacle_indices.append(
-                    nearest_obacle_indice_i[0][obstacle_index]
-                )
-            if nearest_obacle_indices[i] != nearest_obacle_indice_i[0][0]:
-                need_replan = True
-                nearest_obacle_indices[i] = nearest_obacle_indice_i[0][0]
-        mpc_p = p_init + ref_traj + obstacles_list + p_goal
-        end = time.time()
-        time_cost += end - start
-        if not need_replan:
-            break
 
-    print(f"Time: {time_cost}")
-
-    traj = x0_array[:, :3]
-    fig = plt.figure()
-    ax = fig.add_subplot(111, projection="3d")
-    ax.plot(traj[:, 0], traj[:, 1], traj[:, 2])
-    for obstacle in obstacles:
-        ax.scatter(obstacle[0], obstacle[1],
-                   obstacle[2], c="b", marker="o", s=5)
-    ax.scatter(p_goal[0], p_goal[1], p_goal[2], c="r", marker="o", s=5)
-    ax.scatter(0, 0, 1, c="g", marker="*", s=5)
-    img_save_path = os.path.join(os.path.dirname(__file__), "../", "test")
-    if not os.path.exists(img_save_path):
-        os.mkdir(img_save_path)
-    plt.savefig(os.path.join(img_save_path, "mpc.png"))
-    plt.show()
-    mpc.GenerateC()
+    if not args.no_generate_so:
+        mpc = high_lvl_mpc(mpc_T, mpc_dt, args.so, use_drag_coefficient)
+        mpc.GenerateC()

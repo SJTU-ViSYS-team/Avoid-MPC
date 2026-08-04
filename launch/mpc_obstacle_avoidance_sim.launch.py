@@ -11,6 +11,8 @@ def generate_launch_description():
     publish_clock = LaunchConfiguration("publish_clock")
     visualize = LaunchConfiguration("visualize")
     mpc_so = LaunchConfiguration("mpc_so")
+    depth_cost_cnn_onnx = LaunchConfiguration("depth_cost_cnn_onnx")
+    depth_cost_mlp_onnx = LaunchConfiguration("depth_cost_mlp_onnx")
     con_dt = LaunchConfiguration("con_dt")
     task = LaunchConfiguration("task")
 
@@ -32,10 +34,22 @@ def generate_launch_description():
                     [avoid_share, "so", "mpc_obstacle_v2.so"]
                 ),
             ),
+            DeclareLaunchArgument(
+                "depth_cost_cnn_onnx",
+                default_value=PathJoinSubstitution(
+                    [avoid_share, "models", "depth2cost_cnn.onnx"]
+                ),
+            ),
+            DeclareLaunchArgument(
+                "depth_cost_mlp_onnx",
+                default_value=PathJoinSubstitution(
+                    [avoid_share, "models", "depth2cost_mlp.onnx"]
+                ),
+            ),
             DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
             Node(
-                package="airsim_ros_pkgs",
+                package="airsim_ros2_pkgs",
                 executable="airsim_node",
                 name="airsim_node",
                 output=output,
@@ -54,7 +68,7 @@ def generate_launch_description():
                         "angle_ki": 10.0,
                         "angle_kd": 0.00008,
                         "depth_std_dev": 0.02,
-                        "vechile_name": "drone_1",
+                        "vehicle_name": "drone_1",
                         "max_randow_start_x": 0.5,
                         "max_randow_start_y": 0.5,
                     }
@@ -78,6 +92,8 @@ def generate_launch_description():
                     {
                         "con_dt": con_dt,
                         "mpc_so": mpc_so,
+                        "depth_cost_cnn_onnx": depth_cost_cnn_onnx,
+                        "depth_cost_mlp_onnx": depth_cost_mlp_onnx,
                         "task": task,
                         "visualize": visualize,
                     },
@@ -85,7 +101,7 @@ def generate_launch_description():
                 remappings=[
                     ("odom", "/bfctrl/local_odom"),
                     ("cmd", "/bfctrl/cmd"),
-                    ("/depth", "/airsim_node/drone_1/front_center/DepthPlanar"),
+                    ("/depth", "/drone_1/front_center/DepthPlanar"),
                 ],
             ),
             Node(
@@ -95,19 +111,6 @@ def generate_launch_description():
                 name="rviz",
                 output="screen",
                 arguments=["-d", rviz_config],
-            ),
-            Node(
-                package="bag_record",
-                executable="bag_record",
-                name="bagrecord",
-                output="screen",
-                parameters=[
-                    {
-                        "config_file": bfctrl_params,
-                        "bag_path_base": PathJoinSubstitution([avoid_share, "data"]),
-                        "bag_prefix": "avoidance",
-                    }
-                ],
             ),
         ]
     )

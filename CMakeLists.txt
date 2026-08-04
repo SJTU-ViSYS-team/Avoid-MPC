@@ -17,12 +17,11 @@ find_package(cv_bridge REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
-find_package(std_msgs REQUIRED)
 find_package(quadrotor_msgs REQUIRED)
-find_package(visualization_msgs REQUIRED)
 find_package(OpenCV 4 REQUIRED)
 find_package(Eigen3 3.1.0 REQUIRED)
 find_package(Casadi REQUIRED)
+find_package(OnnxRuntime REQUIRED)
 
 include_directories(
   include
@@ -34,8 +33,8 @@ include_directories(
 add_executable(mpc_obstacle_avoidance_node
   src/mpc_obstacle_avoidance_node.cpp
   src/HighLvlMpc.cpp
+  src/DepthCostInference.cpp
   src/AvoidanceStateMachine.cpp
-  src/FrameKDMap.cpp
   src/ParameterManager.cpp
   src/COGFilter.cpp
 )
@@ -46,22 +45,25 @@ ament_target_dependencies(mpc_obstacle_avoidance_node
   sensor_msgs
   nav_msgs
   geometry_msgs
-  std_msgs
   quadrotor_msgs
-  visualization_msgs
 )
 
 target_link_libraries(mpc_obstacle_avoidance_node
   ${OpenCV_LIBS}
   ${Casadi_LIBRARY}
+  ${ONNXRUNTIME_LIBRARY}
+)
+target_include_directories(mpc_obstacle_avoidance_node PRIVATE
+  ${ONNXRUNTIME_INCLUDE_DIR}
 )
 
 install(TARGETS mpc_obstacle_avoidance_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
-install(DIRECTORY config launch
+install(DIRECTORY config launch so models
   DESTINATION share/${PROJECT_NAME}
+  OPTIONAL
 )
 
 ament_export_dependencies(rclcpp)

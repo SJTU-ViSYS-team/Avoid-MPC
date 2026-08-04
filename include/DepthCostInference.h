@@ -1,0 +1,29 @@
+#ifndef DEPTH_COST_INFERENCE_H
+#define DEPTH_COST_INFERENCE_H
+
+#include <Eigen/Geometry>
+#include <opencv2/core.hpp>
+#include <string>
+#include <vector>
+
+class DepthCostInference {
+public:
+    DepthCostInference();
+    ~DepthCostInference();
+
+    bool Initialize(const std::string &cnnPath, const std::string &mlpPath,
+                    int imageWidth, int imageHeight, int superResolution,
+                    double minDepth, double maxDepth,
+                    double fovXHalfTan);
+    bool IsReady() const;
+
+    bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Tcw,
+               const std::vector<std::vector<double>> &refPath,
+               std::vector<double> &coefficients);
+
+private:
+    struct Impl;
+    Impl *mImpl;
+};
+
+#endif
