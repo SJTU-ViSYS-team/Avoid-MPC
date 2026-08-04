@@ -44,7 +44,7 @@ avoid_mpc:
     gain_a_z: 0.999999
     gain_yaw_dot: 1.0
 
-    speed: 2.0
+    speed: 4.0
     drone_radius: 0.5
 
     a_min_z: 5.0
