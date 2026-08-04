@@ -231,9 +231,8 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
     Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
     Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
     Twb.block<3, 1>(0, 3) = mPos;
-    Eigen::Matrix4d Twc = Twb * Param::GetperceptionParam().Tbc;
-    Eigen::Matrix4d Tcw = Twc.inverse();
-    if (!mDepthCostInference.Query(mLatestDepthImage, Tcw, mRefPath,
+
+    if (!mDepthCostInference.Query(mLatestDepthImage, Twb, mRefPath,
                                    coefficients)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Depth cost inference failed.");

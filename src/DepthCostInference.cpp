@@ -98,7 +98,7 @@ float DepthAtMeters(const cv::Mat &depthImage, int row, int col) {
 } // namespace
 
 bool DepthCostInference::Query(const cv::Mat &depthImage,
-                               const Eigen::Matrix4d &Tcw,
+                               const Eigen::Matrix4d &Twb,
                                const std::vector<std::vector<double>> &refPath,
                                std::vector<double> &coefficients) {
     coefficients.clear();
@@ -164,37 +164,27 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
         std::vector<float> sceneFeatures(featurePtr, featurePtr + featureCount);
 
         std::vector<float> waypointInput(refPath.size() * 6, 0.0f);
-        const double fovYHalfTan =
-            mImpl->fovXHalfTan * static_cast<double>(mImpl->imageHeight) /
-            static_cast<double>(mImpl->imageWidth);
-        Eigen::Matrix3d cvToFlu;
-        cvToFlu << 0.0, 0.0, 1.0,
-                   -1.0, 0.0, 0.0,
-                    0.0, -1.0, 0.0;
-        const Eigen::Matrix3d RcwCv = Tcw.block<3, 3>(0, 0);
-        const Eigen::Matrix3d RcamWorldFlu = RcwCv.transpose() * cvToFlu.transpose();
-        const Eigen::RowVector3d cameraRotationRow = RcamWorldFlu.row(1);
+        const Eigen::Matrix3d Rwb = Twb.block<3, 3>(0, 0);
+        const Eigen::Vector3d bodyPosition = Twb.block<3, 1>(0, 3);
+        Eigen::Vector3d fwd = Rwb.col(0);
+        fwd.z() = 0.0;
+        fwd /= std::max(fwd.norm(), 1e-6);
+        const Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+        Eigen::Matrix3d horizonRotation;
+        horizonRotation.col(0) = fwd;
+        horizonRotation.col(1) = up.cross(fwd);
+        horizonRotation.col(2) = up;
+        const Eigen::RowVector3d rotation_row = Rwb.row(1);
         for (size_t k = 0; k < refPath.size(); ++k) {
-            Eigen::Vector4d world(refPath[k][0], refPath[k][1], refPath[k][2],
-                                  1.0);
-            Eigen::Vector4d cvCam = Tcw * world;
-            const double xForward = cvCam.z();
-            const double yLeft = -cvCam.x();
-            const double zUp = -cvCam.y();
-            const double depth =
-                std::max(mImpl->minDepth, std::min(mImpl->maxDepth, xForward));
-            waypointInput[k * 6 + 0] = static_cast<float>(
-                (depth - mImpl->minDepth) /
-                    (mImpl->maxDepth - mImpl->minDepth) *
-                    2.0 -
-                1.0);
-            waypointInput[k * 6 + 1] = static_cast<float>(
-                -yLeft / std::max(depth * mImpl->fovXHalfTan, 1e-6));
-            waypointInput[k * 6 + 2] = static_cast<float>(
-                -zUp / std::max(depth * fovYHalfTan, 1e-6));
-            waypointInput[k * 6 + 3] = static_cast<float>(cameraRotationRow.x());
-            waypointInput[k * 6 + 4] = static_cast<float>(cameraRotationRow.y());
-            waypointInput[k * 6 + 5] = static_cast<float>(cameraRotationRow.z());
+            Eigen::Vector3d world(refPath[k][0], refPath[k][1], refPath[k][2]);
+            Eigen::Vector3d waypointLocal =
+                horizonRotation.transpose() * (world - bodyPosition);
+            waypointInput[k * 6 + 0] = static_cast<float>(waypointLocal.x());
+            waypointInput[k * 6 + 1] = static_cast<float>(waypointLocal.y());
+            waypointInput[k * 6 + 2] = static_cast<float>(waypointLocal.z());
+            waypointInput[k * 6 + 3] = static_cast<float>(rotation_row.x());
+            waypointInput[k * 6 + 4] = static_cast<float>(rotation_row.y());
+            waypointInput[k * 6 + 5] = static_cast<float>(rotation_row.z());
         }
 
         std::vector<float> repeatedFeatures(refPath.size() * featureCount);

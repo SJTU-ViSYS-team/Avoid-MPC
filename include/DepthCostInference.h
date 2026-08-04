@@ -17,7 +17,7 @@ public:
                     double fovXHalfTan);
     bool IsReady() const;
 
-    bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Tcw,
+    bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
                const std::vector<std::vector<double>> &refPath,
                std::vector<double> &coefficients);
 
