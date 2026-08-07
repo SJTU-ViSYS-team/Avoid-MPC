@@ -73,6 +73,6 @@ avoid_mpc:
     depth_cost_image_width: 16
     depth_cost_image_height: 12
     depth_cost_super_resolution: 2
-    depth_cost_min_depth: 1.0
+    depth_cost_min_depth: 0.1
     depth_cost_max_depth: 10.0
     depth_cost_fov_x_half_tan: 1.0

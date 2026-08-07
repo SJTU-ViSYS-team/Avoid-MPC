@@ -134,7 +134,7 @@ class high_lvl_mpc:
             coeff = self.sdf_coeffs[coeff_index: coeff_index + self._coeff_dim]
             waypoint = self.ref_traj[self._s_dim * k: self._s_dim * k + self._s_dim]
             sdf = self.eval_quadratic_sdf(X[0:3, k + 1], waypoint[0:3], coeff)
-            violation = ca.fmax(0, self.drone_radius - sdf)
+            violation = ca.fmax(0, sdf + self.drone_radius)
             cost_collide_k = self.avoidance_lambda * violation * violation
 
             delta_u_k = U[:, k] - [0, 0, self._gz, 0.0]

@@ -60,7 +60,7 @@ def build_parser():
     parser.add_argument(
         "--checkpoint",
         default=os.path.join(
-            default_depth2cost_root, "exps/depth2cost/run15/model_final.pth"
+            default_depth2cost_root, "exps/depth2cost/run24/model_final.pth"
         ),
     )
     parser.add_argument(
