@@ -3,7 +3,7 @@ import os
 import sys
 
 
-def export_split_onnx(checkpoint, output_dir, depth_h, depth_w, opset):
+def export_split_onnx(checkpoint, output_dir, depth_h, depth_w, waypoint_dim, opset):
     import torch
 
     depth2cost_root = os.environ.get(
@@ -15,9 +15,24 @@ def export_split_onnx(checkpoint, output_dir, depth_h, depth_w, opset):
 
     os.makedirs(output_dir, exist_ok=True)
     model = DepthWaypointCostNet().cpu()
-    ckpt = torch.load(checkpoint, map_location="cpu")
+    try:
+        ckpt = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    except TypeError:
+        ckpt = torch.load(checkpoint, map_location="cpu")
     state_dict = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
-    model.load_state_dict(state_dict, strict=False)
+    model_state = model.state_dict()
+    compatible = {
+        key: value
+        for key, value in state_dict.items()
+        if key in model_state and model_state[key].shape == value.shape
+    }
+    skipped = sorted(set(state_dict) - set(compatible))
+    model.load_state_dict(compatible, strict=False)
+    if skipped:
+        print(
+            "warning: skipped incompatible checkpoint tensors: "
+            + ", ".join(skipped)
+        )
     model.eval()
 
     cnn_path = os.path.join(output_dir, "depth2cost_cnn.onnx")
@@ -34,17 +49,17 @@ def export_split_onnx(checkpoint, output_dir, depth_h, depth_w, opset):
             opset_version=opset,
         )
         feature = model.cnn(depth)
-        waypoint = torch.randn(1, 6)
+        waypoint = torch.randn(1, waypoint_dim)
         torch.onnx.export(
             model.mlp,
             (feature, waypoint),
             mlp_path,
             input_names=["scene_feature", "waypoint"],
-            output_names=["sdf_coeff"],
+            output_names=["cost_coeff"],
             dynamic_axes={
                 "scene_feature": {0: "batch"},
                 "waypoint": {0: "batch"},
-                "sdf_coeff": {0: "batch"},
+                "cost_coeff": {0: "batch"},
             },
             opset_version=opset,
         )
@@ -60,7 +75,7 @@ def build_parser():
     parser.add_argument(
         "--checkpoint",
         default=os.path.join(
-            default_depth2cost_root, "exps/depth2cost/run24/model_final.pth"
+            default_depth2cost_root, "exps/collision_cost/run5/model_final.pth"
         ),
     )
     parser.add_argument(
@@ -69,6 +84,7 @@ def build_parser():
     )
     parser.add_argument("--onnx_depth_h", type=int, default=12)
     parser.add_argument("--onnx_depth_w", type=int, default=16)
+    parser.add_argument("--waypoint_dim", type=int, default=9)
     parser.add_argument("--opset", type=int, default=17)
     return parser
 
@@ -80,6 +96,7 @@ def main():
         args.onnx_dir,
         args.onnx_depth_h,
         args.onnx_depth_w,
+        args.waypoint_dim,
         args.opset,
     )
 

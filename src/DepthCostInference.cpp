@@ -11,6 +11,11 @@
 
 #include <onnxruntime_cxx_api.h>
 
+namespace {
+constexpr size_t kWaypointDim = 9;
+constexpr size_t kCoeffDim = 14;
+} // namespace
+
 struct DepthCostInference::Impl {
     int imageWidth = 16;
     int imageHeight = 12;
@@ -18,6 +23,7 @@ struct DepthCostInference::Impl {
     double minDepth = 1.0;
     double maxDepth = 10.0;
     double fovXHalfTan = 1.0;
+    double inputSpeedScale = 5.0;
     bool ready = false;
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "depth_cost_inference"};
@@ -37,13 +43,15 @@ bool DepthCostInference::Initialize(const std::string &cnnPath,
                                     const std::string &mlpPath, int imageWidth,
                                     int imageHeight, int superResolution,
                                     double minDepth, double maxDepth,
-                                    double fovXHalfTan) {
+                                    double fovXHalfTan,
+                                    double inputSpeedScale) {
     mImpl->imageWidth = imageWidth;
     mImpl->imageHeight = imageHeight;
     mImpl->superResolution = std::max(1, superResolution);
     mImpl->minDepth = minDepth;
     mImpl->maxDepth = maxDepth;
     mImpl->fovXHalfTan = fovXHalfTan;
+    mImpl->inputSpeedScale = std::max(1e-6, inputSpeedScale);
 
     if (cnnPath.empty() || mlpPath.empty()) {
         std::cerr << "[DepthCostInference] ONNX model path is empty." << std::endl;
@@ -102,7 +110,7 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
                                const std::vector<std::vector<double>> &refPath,
                                std::vector<double> &coefficients) {
     coefficients.clear();
-    coefficients.resize(refPath.size() * 7, 0.0);
+    coefficients.resize(refPath.size() * kCoeffDim, 0.0);
 
     if (!mImpl->ready || depthImage.empty() || refPath.empty()) {
         return false;
@@ -163,7 +171,7 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
         const size_t featureCount = featureInfo.GetElementCount();
         std::vector<float> sceneFeatures(featurePtr, featurePtr + featureCount);
 
-        std::vector<float> waypointInput(refPath.size() * 6, 0.0f);
+        std::vector<float> waypointInput(refPath.size() * kWaypointDim, 0.0f);
         const Eigen::Matrix3d Rwb = Twb.block<3, 3>(0, 0);
         const Eigen::Vector3d bodyPosition = Twb.block<3, 1>(0, 3);
         Eigen::Vector3d fwd = Rwb.col(0);
@@ -179,12 +187,39 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
             Eigen::Vector3d world(refPath[k][0], refPath[k][1], refPath[k][2]);
             Eigen::Vector3d waypointLocal =
                 horizonRotation.transpose() * (world - bodyPosition);
-            waypointInput[k * 6 + 0] = static_cast<float>(waypointLocal.x());
-            waypointInput[k * 6 + 1] = static_cast<float>(waypointLocal.y());
-            waypointInput[k * 6 + 2] = static_cast<float>(waypointLocal.z());
-            waypointInput[k * 6 + 3] = static_cast<float>(bodyZAxis.x());
-            waypointInput[k * 6 + 4] = static_cast<float>(bodyZAxis.y());
-            waypointInput[k * 6 + 5] = static_cast<float>(bodyZAxis.z());
+            Eigen::Vector3d waypointVelocity = Eigen::Vector3d::Zero();
+            if (refPath[k].size() >= 7) {
+                waypointVelocity =
+                    Eigen::Vector3d(refPath[k][4], refPath[k][5], refPath[k][6]);
+            }
+            Eigen::Vector3d velocityHorizon =
+                horizonRotation.transpose() * waypointVelocity;
+            const double speed = velocityHorizon.norm();
+            if (speed > 1e-6) {
+                velocityHorizon =
+                    velocityHorizon / speed *
+                    std::clamp(speed / mImpl->inputSpeedScale, 0.0, 1.0);
+            } else {
+                velocityHorizon.setZero();
+            }
+            waypointInput[k * kWaypointDim + 0] =
+                static_cast<float>(waypointLocal.x());
+            waypointInput[k * kWaypointDim + 1] =
+                static_cast<float>(waypointLocal.y());
+            waypointInput[k * kWaypointDim + 2] =
+                static_cast<float>(waypointLocal.z());
+            waypointInput[k * kWaypointDim + 3] =
+                static_cast<float>(bodyZAxis.x());
+            waypointInput[k * kWaypointDim + 4] =
+                static_cast<float>(bodyZAxis.y());
+            waypointInput[k * kWaypointDim + 5] =
+                static_cast<float>(bodyZAxis.z());
+            waypointInput[k * kWaypointDim + 6] =
+                static_cast<float>(velocityHorizon.x());
+            waypointInput[k * kWaypointDim + 7] =
+                static_cast<float>(velocityHorizon.y());
+            waypointInput[k * kWaypointDim + 8] =
+                static_cast<float>(velocityHorizon.z());
         }
 
         std::vector<float> repeatedFeatures(refPath.size() * featureCount);
@@ -197,7 +232,8 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
             static_cast<int64_t>(refPath.size()),
             static_cast<int64_t>(featureCount)};
         std::array<int64_t, 2> waypointShape = {
-            static_cast<int64_t>(refPath.size()), 6};
+            static_cast<int64_t>(refPath.size()),
+            static_cast<int64_t>(kWaypointDim)};
         Ort::Value featureTensor = Ort::Value::CreateTensor<float>(
             memoryInfo, repeatedFeatures.data(), repeatedFeatures.size(),
             featureShape.data(), featureShape.size());
@@ -207,7 +243,7 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
         Ort::Value mlpInputs[] = {std::move(featureTensor),
                                   std::move(waypointTensor)};
         const char *mlpInputNames[] = {"scene_feature", "waypoint"};
-        const char *mlpOutputNames[] = {"sdf_coeff"};
+        const char *mlpOutputNames[] = {"cost_coeff"};
         auto mlpOutputs = mImpl->mlpSession->Run(
             Ort::RunOptions{nullptr}, mlpInputNames, mlpInputs, 2,
             mlpOutputNames, 1);

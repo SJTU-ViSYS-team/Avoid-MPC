@@ -45,6 +45,7 @@ public:
         double depthCostMinDepth;
         double depthCostMaxDepth;
         double depthCostFovXHalfTan;
+        double depthCostInputSpeedScale;
     };
     struct TaskParam {
         std::string task;

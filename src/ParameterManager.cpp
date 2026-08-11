@@ -100,6 +100,8 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "depth_cost_max_depth", con.depthCostMaxDepth, 10.0);
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
+    ReadParam(nodeHandle, "depth_cost_input_speed_scale",
+              con.depthCostInputSpeedScale, con.speed);
     RCLCPP_INFO(nodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Read con config file at %s",
                 con.soPath.c_str());

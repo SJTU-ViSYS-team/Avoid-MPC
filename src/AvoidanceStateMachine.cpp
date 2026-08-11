@@ -93,7 +93,7 @@ void AvoidanceStateMachine::SetupMPC() {
             con.depthCostCnnPath, con.depthCostMlpPath, con.depthCostImageWidth,
             con.depthCostImageHeight, con.depthCostSuperResolution,
             con.depthCostMinDepth, con.depthCostMaxDepth,
-            con.depthCostFovXHalfTan)) {
+            con.depthCostFovXHalfTan, con.depthCostInputSpeedScale)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
         throw std::runtime_error("failed to initialize depth2cost ONNX models");

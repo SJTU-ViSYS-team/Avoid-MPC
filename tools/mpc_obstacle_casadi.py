@@ -11,7 +11,7 @@ import yaml
 
 
 class high_lvl_mpc:
-    """High-level quadrotor MPC using NN-predicted local SDF coefficients."""
+    """High-level quadrotor MPC using NN-predicted collision-cost coefficients."""
 
     def __init__(self, T, dt, so_path="./nmpc.so", use_drag_coefficient=False):
         self.so_path = so_path
@@ -24,8 +24,9 @@ class high_lvl_mpc:
         self._s_dim = 10
         # control: ax_cmd, ay_cmd, az_cmd, yaw_dot
         self._u_dim = 4
-        # a2x, a1x, a2y, a1y, a2z, a1z, b
-        self._coeff_dim = 7
+        # a2x, a1x, a2y, a1y, a2z, a1z, bp,
+        # a2vx, a1vx, a2vy, a1vy, a2vz, a1vz, bv
+        self._coeff_dim = 14
         self._weights_dim = self._s_dim * 2 + self._u_dim + 1
         self._initDynamics(use_drag_coefficient)
 
@@ -99,7 +100,7 @@ class high_lvl_mpc:
         self.ref_traj = P[self._s_dim: self._s_dim + self._s_dim * self._N]
         coeff_start_index = self._s_dim + self._s_dim * self._N
         coeff_size = self._coeff_dim * self._N
-        self.sdf_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
+        self.collision_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
         target_start_index = coeff_start_index + coeff_size
         self.target = P[target_start_index: target_start_index + self._s_dim]
 
@@ -115,27 +116,31 @@ class high_lvl_mpc:
         self.mpc_obj = 0
         fMap = F.map(self._N, "openmp")
         X_next = fMap(X[:, : self._N], U, tau, gain)
-
         for k in range(self._N):
             self.nlp_w += [U[:, k]]
+            ref_index = self._s_dim * k
+            x_target = self.ref_traj[ref_index: ref_index + self._s_dim]
             if k >= self._N - 1:
                 delta_s_k = X[:, k + 1] - self.target
                 cost_goal_k = delta_s_k.T @ self._Q_goal @ delta_s_k
                 cost_gap_k = 0
             else:
-                ref_index = self._s_dim * k
-                x_target = self.ref_traj[ref_index: ref_index + self._s_dim]
                 rot = self.yaw_weight_rotation(x_target[3])
                 delta_p_k = X[:, k + 1] - x_target
                 cost_goal_k = 0
                 cost_gap_k = (rot @ delta_p_k).T @ self._Q_pen @ (rot @ delta_p_k)
 
             coeff_index = self._coeff_dim * k
-            coeff = self.sdf_coeffs[coeff_index: coeff_index + self._coeff_dim]
-            waypoint = self.ref_traj[self._s_dim * k: self._s_dim * k + self._s_dim]
-            sdf = self.eval_quadratic_sdf(X[0:3, k + 1], waypoint[0:3], coeff)
-            violation = ca.fmax(0, sdf + self.drone_radius)
-            cost_collide_k = self.avoidance_lambda * violation * violation
+            coeff = self.collision_coeffs[coeff_index: coeff_index + self._coeff_dim]
+            collision_cost = self.eval_quadratic_collision_cost(
+                X[0:3, k + 1],
+                X[4:7, k + 1],
+                x_target[0:3],
+                self.init_pose[3],
+                coeff,
+            )
+            violation = ca.fmax(0, collision_cost)
+            cost_collide_k = self.avoidance_lambda * violation
 
             delta_u_k = U[:, k] - [0, 0, self._gz, 0.0]
             cost_u_k = delta_u_k.T @ self._Q_u @ delta_u_k
@@ -175,20 +180,55 @@ class high_lvl_mpc:
         rot[5, 5] = cos_yaw
         return rot
 
-    def eval_quadratic_sdf(self, position, waypoint, coeff):
-        dx = position[0] - waypoint[0]
-        dy = position[1] - waypoint[1]
-        dz = position[2] - waypoint[2]
-        a2x, a1x, a2y, a1y, a2z, a1z, b = [coeff[i] for i in range(7)]
-        return (
+    def eval_quadratic_collision_cost(
+        self, position, velocity, waypoint, horizon_yaw, coeff
+    ):
+        cos_yaw = ca.cos(horizon_yaw)
+        sin_yaw = ca.sin(horizon_yaw)
+        dpx = position[0] - waypoint[0]
+        dpy = position[1] - waypoint[1]
+        dpz = position[2] - waypoint[2]
+        dx = cos_yaw * dpx + sin_yaw * dpy
+        dy = -sin_yaw * dpx + cos_yaw * dpy
+        dz = dpz
+        vx = cos_yaw * velocity[0] + sin_yaw * velocity[1]
+        vy = -sin_yaw * velocity[0] + cos_yaw * velocity[1]
+        vz = velocity[2]
+        (
+            a2x,
+            a1x,
+            a2y,
+            a1y,
+            a2z,
+            a1z,
+            bp,
+            a2vx,
+            a1vx,
+            a2vy,
+            a1vy,
+            a2vz,
+            a1vz,
+            bv,
+        ) = [coeff[i] for i in range(14)]
+        position_cost = (
             a2x * dx * dx
             + a1x * dx
             + a2y * dy * dy
             + a1y * dy
             + a2z * dz * dz
             + a1z * dz
-            + b
+            + bp
         )
+        velocity_cost = (
+            + a2vx * vx * vx
+            + a1vx * vx
+            + a2vy * vy * vy
+            + a1vy * vy
+            + a2vz * vz * vz
+            + a1vz * vz
+            + bv
+        )
+        return position_cost + velocity_cost
 
     def softplus(self, x):
         return ca.log(1 + ca.exp(x))
@@ -224,7 +264,7 @@ class high_lvl_mpc:
                     "dt": self._dt,
                     "N": self._N,
                     "parameter_layout": (
-                        "init_state + ref_state[N] + sdf_coeff[7*N] + "
+                        "init_state + ref_state[N] + collision_coeff[14*N] + "
                         "target_state + gains[4] + tau[4] + weights[25] + drone_radius"
                     ),
                 },

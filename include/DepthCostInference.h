@@ -13,8 +13,8 @@ public:
 
     bool Initialize(const std::string &cnnPath, const std::string &mlpPath,
                     int imageWidth, int imageHeight, int superResolution,
-                    double minDepth, double maxDepth,
-                    double fovXHalfTan);
+                    double minDepth, double maxDepth, double fovXHalfTan,
+                    double inputSpeedScale);
     bool IsReady() const;
 
     bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
