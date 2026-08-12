@@ -17,9 +17,16 @@ public:
                     double inputSpeedScale);
     bool IsReady() const;
 
+    bool ExtractSceneFeature(const cv::Mat &depthImage,
+                             std::vector<float> &sceneFeatures);
+    bool QueryWithFeature(const std::vector<float> &sceneFeatures,
+                          const Eigen::Matrix4d &Twb,
+                          const std::vector<std::vector<double>> &refPath,
+                          double droneRadius,
+                          std::vector<double> &coefficients);
     bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
                const std::vector<std::vector<double>> &refPath,
-               std::vector<double> &coefficients);
+               double droneRadius, std::vector<double> &coefficients);
 
 private:
     struct Impl;

@@ -12,7 +12,7 @@
 #include <onnxruntime_cxx_api.h>
 
 namespace {
-constexpr size_t kWaypointDim = 9;
+constexpr size_t kWaypointDim = 10;
 constexpr size_t kCoeffDim = 14;
 } // namespace
 
@@ -105,14 +105,10 @@ float DepthAtMeters(const cv::Mat &depthImage, int row, int col) {
 }
 } // namespace
 
-bool DepthCostInference::Query(const cv::Mat &depthImage,
-                               const Eigen::Matrix4d &Twb,
-                               const std::vector<std::vector<double>> &refPath,
-                               std::vector<double> &coefficients) {
-    coefficients.clear();
-    coefficients.resize(refPath.size() * kCoeffDim, 0.0);
-
-    if (!mImpl->ready || depthImage.empty() || refPath.empty()) {
+bool DepthCostInference::ExtractSceneFeature(
+    const cv::Mat &depthImage, std::vector<float> &sceneFeatures) {
+    sceneFeatures.clear();
+    if (!mImpl->ready || depthImage.empty()) {
         return false;
     }
 
@@ -169,7 +165,31 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
         float *featurePtr = cnnOutputs[0].GetTensorMutableData<float>();
         const auto featureInfo = cnnOutputs[0].GetTensorTypeAndShapeInfo();
         const size_t featureCount = featureInfo.GetElementCount();
-        std::vector<float> sceneFeatures(featurePtr, featurePtr + featureCount);
+        sceneFeatures.assign(featurePtr, featurePtr + featureCount);
+    } catch (const Ort::Exception &e) {
+        std::cerr << "[DepthCostInference] ONNX Runtime CNN failed: " << e.what()
+                  << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool DepthCostInference::QueryWithFeature(
+    const std::vector<float> &sceneFeatures, const Eigen::Matrix4d &Twb,
+    const std::vector<std::vector<double>> &refPath, double droneRadius,
+    std::vector<double> &coefficients) {
+    coefficients.clear();
+    coefficients.resize(refPath.size() * kCoeffDim, 0.0);
+
+    if (!mImpl->ready || sceneFeatures.empty() || refPath.empty()) {
+        return false;
+    }
+
+    Ort::MemoryInfo memoryInfo =
+        Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+
+    try {
+        const size_t featureCount = sceneFeatures.size();
 
         std::vector<float> waypointInput(refPath.size() * kWaypointDim, 0.0f);
         const Eigen::Matrix3d Rwb = Twb.block<3, 3>(0, 0);
@@ -220,6 +240,8 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
                 static_cast<float>(velocityHorizon.y());
             waypointInput[k * kWaypointDim + 8] =
                 static_cast<float>(velocityHorizon.z());
+            waypointInput[k * kWaypointDim + 9] =
+                static_cast<float>(droneRadius);
         }
 
         std::vector<float> repeatedFeatures(refPath.size() * featureCount);
@@ -260,9 +282,22 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
             coefficients[i] = static_cast<double>(coeffPtr[i]);
         }
     } catch (const Ort::Exception &e) {
-        std::cerr << "[DepthCostInference] ONNX Runtime query failed: " << e.what()
+        std::cerr << "[DepthCostInference] ONNX Runtime MLP failed: " << e.what()
                   << std::endl;
         return false;
     }
     return true;
+}
+
+bool DepthCostInference::Query(const cv::Mat &depthImage,
+                               const Eigen::Matrix4d &Twb,
+                               const std::vector<std::vector<double>> &refPath,
+                               double droneRadius,
+                               std::vector<double> &coefficients) {
+    std::vector<float> sceneFeatures;
+    if (!ExtractSceneFeature(depthImage, sceneFeatures)) {
+        return false;
+    }
+    return QueryWithFeature(sceneFeatures, Twb, refPath, droneRadius,
+                            coefficients);
 }

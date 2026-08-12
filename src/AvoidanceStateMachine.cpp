@@ -2,14 +2,19 @@
 #include "ParameterManager.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cv_bridge/cv_bridge.hpp>
 #include <functional>
 #include <stdexcept>
 
 AvoidanceStateMachine::AvoidanceStateMachine(
     const rclcpp::Node::SharedPtr &nodeHandle)
-    : mNodeHandle(nodeHandle), mVecStateQuad(10), mStateProcess(INIT),
-      mbIsReceiveOdom(false), mCogFilter(10, 0.8), mbHasLatestDepth(false) {
+    : mNodeHandle(nodeHandle), mbIsReceiveOdom(false), mTakeoffLandTime(0.0),
+      mTakeoffLandZ(0.0), mStatueQuad(0), mStateProcess(INIT),
+      mCogFilter(10, 0.8), mVecStateQuad(10), mbHasLatestDepthFeature(false),
+      mTimePos(0.0), mQuat(Eigen::Quaterniond::Identity()),
+      mPos(Eigen::Vector3d::Zero()), mVel(Eigen::Vector3d::Zero()),
+      mAcc(Eigen::Vector3d::Zero()) {
     SetupMPC();
     InitCircleState();
     SetupROS();
@@ -29,17 +34,24 @@ void AvoidanceStateMachine::InitCircleState() {
 }
 void AvoidanceStateMachine::GetInitPath() {
     GetCurStateQuad(mNodeHandle->now().seconds() + mParamDecay);
-    double goalx = mStateGlobalGoal[0];
-    double goaly = mStateGlobalGoal[1];
-    double goalz = mStateGlobalGoal[2];
+    Eigen::Vector3d pos;
+    std::vector<double> stateGlobalGoal;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        pos = mPos;
+        stateGlobalGoal = mStateGlobalGoal;
+    }
+    double goalx = stateGlobalGoal[0];
+    double goaly = stateGlobalGoal[1];
+    double goalz = stateGlobalGoal[2];
     if (mStrTask == "forward") {
-        goalx = mSpeed * mMpcT + mPos.x();
+        goalx = mSpeed * mMpcT + pos.x();
         goalx = fmin(goalx, Param::GetTaskParam().farestPoint);
         goaly = 0;
         goalz = mHeight;
     } else if (mStrTask == "global_goal") {
-        Eigen::Vector3d goalPos(mStateGlobalGoal[0], mStateGlobalGoal[1],
-                                mStateGlobalGoal[2]);
+        Eigen::Vector3d goalPos(stateGlobalGoal[0], stateGlobalGoal[1],
+                                stateGlobalGoal[2]);
         Eigen::Vector3d lastGoalPos(mRefPath.back()[0], mRefPath.back()[1],
                                     mRefPath.back()[2]);
         Eigen::Vector3d dPos = goalPos - lastGoalPos;
@@ -103,6 +115,10 @@ void AvoidanceStateMachine::SetupROS() {
     using std::placeholders::_1;
     const auto status_qos = rclcpp::QoS(50).best_effort();
     const auto depth_qos = rclcpp::SensorDataQoS();
+    mDepthCallbackGroup = mNodeHandle->create_callback_group(
+        rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions depth_options;
+    depth_options.callback_group = mDepthCallbackGroup;
 
     mPubCmd = mNodeHandle->create_publisher<quadrotor_msgs::msg::Command>(
         "/bfctrl/cmd", rclcpp::QoS(100));
@@ -127,7 +143,8 @@ void AvoidanceStateMachine::SetupROS() {
             std::bind(&AvoidanceStateMachine::QuadStatueCallback, this, _1));
     mSubDepth = mNodeHandle->create_subscription<sensor_msgs::msg::Image>(
         "/depth", depth_qos,
-        std::bind(&AvoidanceStateMachine::DepthCallback, this, _1));
+        std::bind(&AvoidanceStateMachine::DepthCallback, this, _1),
+        depth_options);
 
     mTimer = mNodeHandle->create_wall_timer(
         std::chrono::duration<double>(mConDt),
@@ -141,6 +158,7 @@ double AvoidanceStateMachine::GetYawFromPuat(double qw, double qx, double qy,
 }
 void AvoidanceStateMachine::OdomCallback(
     const nav_msgs::msg::Odometry::SharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
     mbIsReceiveOdom = true;
     mTimePos = mNodeHandle->now().seconds();
     if (!mParamOnlyTrustVel) {
@@ -160,6 +178,7 @@ void AvoidanceStateMachine::OdomCallback(
 
 void AvoidanceStateMachine::IMUCallback(
     const sensor_msgs::msg::Imu::ConstSharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
     Eigen::Vector3d accb(msg->linear_acceleration.x, msg->linear_acceleration.y,
                          msg->linear_acceleration.z);
     Eigen::Vector3d accbFiltered = mCogFilter.filter(accb);
@@ -179,11 +198,41 @@ void AvoidanceStateMachine::IMUCallback(
 }
 void AvoidanceStateMachine::DepthCallback(
     const sensor_msgs::msg::Image::ConstSharedPtr msg) {
-    mLatestDepthImage = cv_bridge::toCvCopy(msg)->image.clone();
-    mbHasLatestDepth = true;
+    cv::Mat depthImage;
+    try {
+        depthImage = cv_bridge::toCvCopy(msg)->image.clone();
+    } catch (const cv_bridge::Exception &e) {
+        RCLCPP_ERROR(mNodeHandle->get_logger(),
+                     "\033[95m[MPC]\033[0m Failed to convert depth image: %s",
+                     e.what());
+        return;
+    }
+
+    Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
+        Twb.block<3, 1>(0, 3) = mPos;
+    }
+
+    std::vector<float> sceneFeatures;
+    if (!mDepthCostInference.ExtractSceneFeature(depthImage, sceneFeatures)) {
+        RCLCPP_ERROR(mNodeHandle->get_logger(),
+                     "\033[95m[MPC]\033[0m Depth CNN inference failed.");
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
+        mLatestDepthFeature.sceneFeatures = std::move(sceneFeatures);
+        mLatestDepthFeature.Twb = Twb;
+        mLatestDepthFeature.stamp = msg->header.stamp;
+        mbHasLatestDepthFeature = true;
+    }
 }
 void AvoidanceStateMachine::GlobalGoalCallback(
     const geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
     mStateGlobalGoal[0] = msg->point.x;
     mStateGlobalGoal[1] = msg->point.y;
     mStateGlobalGoal[2] = msg->point.z;
@@ -191,58 +240,79 @@ void AvoidanceStateMachine::GlobalGoalCallback(
 }
 void AvoidanceStateMachine::QuadStatueCallback(
     const quadrotor_msgs::msg::BfctrlStatue::ConstSharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
     mStatueQuad = msg->status;
 }
 bool AvoidanceStateMachine::BfctrlNotReciveTakeoffMsg(double curTime) {
     return curTime - mTakeoffLandTime > 5.0;
 }
 bool AvoidanceStateMachine::BfctrlNotReciveLandMsg(double curTime) {
-    return curTime - mTakeoffLandTime > 5.0 && mPos.z() > 0.3;
+    Eigen::Vector3d pos;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        pos = mPos;
+    }
+    return curTime - mTakeoffLandTime > 5.0 && pos.z() > 0.3;
 }
 void AvoidanceStateMachine::GetCurStateQuad(double curTime) {
-    double dt = curTime - mTimePos;
-    Eigen::Vector3d pos = mPos;
-    Eigen::Vector3d vel = mVel;
-    Eigen::Vector3d acc = mAcc;
-    if (mParamIsUseOdomEstimate) {
-        pos = mPos + mVel * dt + 0.5 * mAcc * dt * dt;
-        vel = mVel + mAcc * dt;
+    Eigen::Vector3d pos;
+    Eigen::Vector3d vel;
+    Eigen::Vector3d acc;
+    Eigen::Quaterniond quat;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        double dt = curTime - mTimePos;
+        pos = mPos;
+        vel = mVel;
+        acc = mAcc;
+        quat = mQuat;
+        if (mParamIsUseOdomEstimate) {
+            pos = mPos + mVel * dt + 0.5 * mAcc * dt * dt;
+            vel = mVel + mAcc * dt;
+        }
     }
     mVecStateQuad[0] = pos.x();
     mVecStateQuad[1] = pos.y();
     mVecStateQuad[2] = pos.z();
     mVecStateQuad[3] =
-        GetYawFromPuat(mQuat.w(), mQuat.x(), mQuat.y(), mQuat.z());
+        GetYawFromPuat(quat.w(), quat.x(), quat.y(), quat.z());
     mVecStateQuad[4] = vel.x();
     mVecStateQuad[5] = vel.y();
     mVecStateQuad[6] = vel.z();
-    mVecStateQuad[7] = mAcc.x();
-    mVecStateQuad[8] = mAcc.y();
-    mVecStateQuad[9] = mAcc.z();
+    mVecStateQuad[7] = acc.x();
+    mVecStateQuad[8] = acc.y();
+    mVecStateQuad[9] = acc.z();
 }
 bool AvoidanceStateMachine::QueryDepthCostCoefficients(
-    std::vector<double> &coefficients) {
-    if (!mbHasLatestDepth) {
-        RCLCPP_WARN(mNodeHandle->get_logger(),
-                    "\033[95m[MPC]\033[0m No depth image yet; skip MPC solve.");
-        return false;
+    std::vector<double> &coefficients, Eigen::Vector3d &depthPosition,
+    double &depthYaw) {
+    DepthFeatureFrame depthFrame;
+    {
+        std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
+        if (!mbHasLatestDepthFeature) {
+            RCLCPP_WARN(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m No depth feature yet; skip MPC solve.");
+            return false;
+        }
+        depthFrame = mLatestDepthFeature;
     }
 
-    Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
-    Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
-    Twb.block<3, 1>(0, 3) = mPos;
-
-    if (!mDepthCostInference.Query(mLatestDepthImage, Twb, mRefPath,
-                                   coefficients)) {
+    depthPosition = depthFrame.Twb.block<3, 1>(0, 3);
+    const Eigen::Matrix3d depthRotation = depthFrame.Twb.block<3, 3>(0, 0);
+    depthYaw = std::atan2(depthRotation(1, 0), depthRotation(0, 0));
+    if (!mDepthCostInference.QueryWithFeature(
+            depthFrame.sceneFeatures, depthFrame.Twb, mRefPath,
+            Param::GetConParam().droneRadius, coefficients)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Depth cost inference failed.");
+                     "\033[95m[MPC]\033[0m Depth cost MLP inference failed.");
         return false;
     }
     return true;
 }
 
-std::vector<double>
-AvoidanceStateMachine::GetRefStates(const std::vector<double> &coefficients) {
+std::vector<double> AvoidanceStateMachine::GetRefStates(
+    const std::vector<double> &coefficients,
+    const Eigen::Vector3d &depthPosition, double depthYaw) {
     std::vector<double> vecRefStates = mVecStateQuad;
     for (int i = 0; i < mMpcN; i++) {
         vecRefStates.insert(vecRefStates.end(), mRefPath[i].begin(),
@@ -250,8 +320,17 @@ AvoidanceStateMachine::GetRefStates(const std::vector<double> &coefficients) {
     }
     vecRefStates.insert(vecRefStates.end(), coefficients.begin(),
                         coefficients.end());
+    vecRefStates.push_back(depthPosition.x());
+    vecRefStates.push_back(depthPosition.y());
+    vecRefStates.push_back(depthPosition.z());
+    vecRefStates.push_back(depthYaw);
     std::vector<double> vecTarget = mRefPath.back();
-    double targetdX = mSpeed * mMpcT - std::max(0., vecTarget[0] - mPos.x());
+    Eigen::Vector3d pos;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        pos = mPos;
+    }
+    double targetdX = mSpeed * mMpcT - std::max(0., vecTarget[0] - pos.x());
     targetdX = std::max(0., targetdX);
     vecTarget[0] += targetdX;
     vecTarget[1] = 0.;
@@ -263,7 +342,12 @@ void AvoidanceStateMachine::Step() {
     double curTime = mNodeHandle->now().seconds();
     switch (mStateProcess) {
     case INIT: {
-        if (mbIsReceiveOdom) {
+        bool isReceiveOdom = false;
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            isReceiveOdom = mbIsReceiveOdom;
+        }
+        if (isReceiveOdom) {
             RCLCPP_INFO(mNodeHandle->get_logger(),
                         "\033[95m[MPC]\033[0m Odom received, waiting trigger.");
             mStateProcess = WAIT;
@@ -271,9 +355,14 @@ void AvoidanceStateMachine::Step() {
         break;
     }
     case WAIT: {
-        if (mStatueQuad ==
+        uint8_t statueQuad;
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            statueQuad = mStatueQuad;
+        }
+        if (statueQuad ==
                 quadrotor_msgs::msg::BfctrlStatue::BFCTRL_STATUS_WAITINGCMD ||
-            mStatueQuad == quadrotor_msgs::msg::BfctrlStatue::BFCTRL_STATUS_CMD) {
+            statueQuad == quadrotor_msgs::msg::BfctrlStatue::BFCTRL_STATUS_CMD) {
             RCLCPP_INFO(mNodeHandle->get_logger(),
                         "\033[95m[MPC]\033[0m Triggered, takeoff.");
             mStateProcess = TAKEOFF;
@@ -283,12 +372,17 @@ void AvoidanceStateMachine::Step() {
         break;
     }
     case TAKEOFF: {
-        if (mPos.z() < 0.6 * mHeight) {
+        Eigen::Vector3d pos;
+        {
+            std::lock_guard<std::mutex> lock(mStateMutex);
+            pos = mPos;
+        }
+        if (pos.z() < 0.6 * mHeight) {
             if (BfctrlNotReciveTakeoffMsg(curTime)) {
                 mTakeoffLandTime = curTime;
-                mTakeoffLandZ = mPos.z();
+                mTakeoffLandZ = pos.z();
                 quadrotor_msgs::msg::TakeoffLand takeoffMsg;
-                takeoffMsg.takeoff_height = mHeight - mPos.z();
+                takeoffMsg.takeoff_height = mHeight - pos.z();
                 takeoffMsg.takeoff_land_cmd =
                     quadrotor_msgs::msg::TakeoffLand::TAKEOFF;
                 mPubTakeoffLand->publish(takeoffMsg);
@@ -311,11 +405,15 @@ void AvoidanceStateMachine::Step() {
             double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
             std::vector<double> sdfCoefficients;
-            if (!QueryDepthCostCoefficients(sdfCoefficients)) {
+            Eigen::Vector3d depthPosition;
+            double depthYaw = 0.0;
+            if (!QueryDepthCostCoefficients(sdfCoefficients, depthPosition,
+                                            depthYaw)) {
                 isSafety = false;
                 break;
             }
-            std::vector<double> vecRefStates = GetRefStates(sdfCoefficients);
+            std::vector<double> vecRefStates =
+                GetRefStates(sdfCoefficients, depthPosition, depthYaw);
             mHighLvlMpc.Solve(vecRefStates, u, x0Array, iter == 0);
             for (int i = 0; i < mMpcN; i++) {
                 mRefPath[i].clear();
@@ -356,8 +454,15 @@ void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
     mPubCmd->publish(cmdMsg);
 }
 void AvoidanceStateMachine::PubSlowDownCmd() {
-    Eigen::Vector3d accSlow = -mVel * mParamSlowDownKp -
-                              mAcc * mParamSlowDownKd +
+    Eigen::Vector3d vel;
+    Eigen::Vector3d acc;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        vel = mVel;
+        acc = mAcc;
+    }
+    Eigen::Vector3d accSlow = -vel * mParamSlowDownKp -
+                              acc * mParamSlowDownKd +
                               Eigen::Vector3d(0, 0, 9.8);
     double ax = std::max(-Param::GetConParam().aMaxXy,
                          std::min(Param::GetConParam().aMaxXy, accSlow.x()));

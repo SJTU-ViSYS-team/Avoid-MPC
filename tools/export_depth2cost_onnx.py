@@ -14,7 +14,7 @@ def export_split_onnx(checkpoint, output_dir, depth_h, depth_w, waypoint_dim, op
     from model import DepthWaypointCostNet
 
     os.makedirs(output_dir, exist_ok=True)
-    model = DepthWaypointCostNet().cpu()
+    model = DepthWaypointCostNet(waypoint_dim=waypoint_dim).cpu()
     try:
         ckpt = torch.load(checkpoint, map_location="cpu", weights_only=True)
     except TypeError:
@@ -75,7 +75,7 @@ def build_parser():
     parser.add_argument(
         "--checkpoint",
         default=os.path.join(
-            default_depth2cost_root, "exps/collision_cost/run5/model_final.pth"
+            default_depth2cost_root, "exps/collision_cost/run13/model_final.pth"
         ),
     )
     parser.add_argument(
@@ -84,7 +84,7 @@ def build_parser():
     )
     parser.add_argument("--onnx_depth_h", type=int, default=12)
     parser.add_argument("--onnx_depth_w", type=int, default=16)
-    parser.add_argument("--waypoint_dim", type=int, default=9)
+    parser.add_argument("--waypoint_dim", type=int, default=10)
     parser.add_argument("--opset", type=int, default=17)
     return parser
 

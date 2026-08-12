@@ -49,6 +49,7 @@ class high_lvl_mpc:
             self._s_dim
             + self._s_dim * self._N
             + self._coeff_dim * self._N
+            + 4
             + self._s_dim
             + self._u_dim * 2
             + self._weights_dim
@@ -101,7 +102,12 @@ class high_lvl_mpc:
         coeff_start_index = self._s_dim + self._s_dim * self._N
         coeff_size = self._coeff_dim * self._N
         self.collision_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
-        target_start_index = coeff_start_index + coeff_size
+        depth_position_start_index = coeff_start_index + coeff_size
+        self.depth_position = P[
+            depth_position_start_index: depth_position_start_index + 3
+        ]
+        self.depth_yaw = P[depth_position_start_index + 3]
+        target_start_index = depth_position_start_index + 4
         self.target = P[target_start_index: target_start_index + self._s_dim]
 
         weights = P[-self._weights_dim - 1: -1]
@@ -116,6 +122,7 @@ class high_lvl_mpc:
         self.mpc_obj = 0
         fMap = F.map(self._N, "openmp")
         X_next = fMap(X[:, : self._N], U, tau, gain)
+        x0_target = self.depth_position
         for k in range(self._N):
             self.nlp_w += [U[:, k]]
             ref_index = self._s_dim * k
@@ -125,18 +132,17 @@ class high_lvl_mpc:
                 cost_goal_k = delta_s_k.T @ self._Q_goal @ delta_s_k
                 cost_gap_k = 0
             else:
-                rot = self.yaw_weight_rotation(x_target[3])
                 delta_p_k = X[:, k + 1] - x_target
                 cost_goal_k = 0
-                cost_gap_k = (rot @ delta_p_k).T @ self._Q_pen @ (rot @ delta_p_k)
+                cost_gap_k = delta_p_k.T @ self._Q_pen @ delta_p_k
 
             coeff_index = self._coeff_dim * k
             coeff = self.collision_coeffs[coeff_index: coeff_index + self._coeff_dim]
             collision_cost = self.eval_quadratic_collision_cost(
                 X[0:3, k + 1],
                 X[4:7, k + 1],
-                x_target[0:3],
-                self.init_pose[3],
+                x0_target[0:3],
+                self.depth_yaw,
                 coeff,
             )
             violation = ca.fmax(0, collision_cost)

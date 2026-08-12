@@ -4,12 +4,13 @@
 #include "DepthCostInference.h"
 #include "HighLvlMpc.h"
 #include <Eigen/Geometry>
-#include <opencv2/core.hpp>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/quaternion.hpp>
+#include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
+#include <opencv2/core.hpp>
 #include <quadrotor_msgs/msg/bfctrl_statue.hpp>
 #include <quadrotor_msgs/msg/command.hpp>
 #include <quadrotor_msgs/msg/takeoff_land.hpp>
@@ -50,8 +51,12 @@ private:
     void Step();
     void PubCmd(std::vector<double> &u);
     void PubSlowDownCmd();
-    bool QueryDepthCostCoefficients(std::vector<double> &coefficients);
-    std::vector<double> GetRefStates(const std::vector<double> &coefficients);
+    bool QueryDepthCostCoefficients(std::vector<double> &coefficients,
+                                    Eigen::Vector3d &depthPosition,
+                                    double &depthYaw);
+    std::vector<double> GetRefStates(const std::vector<double> &coefficients,
+                                     const Eigen::Vector3d &depthPosition,
+                                     double depthYaw);
 
     void PathVisualization(const std::vector<std::vector<double>> &x0Array);
     geometry_msgs::msg::Quaternion GetQuatFromAcc(double accx, double accy,
@@ -99,13 +104,22 @@ private:
     rclcpp::Subscription<quadrotor_msgs::msg::BfctrlStatue>::SharedPtr
         mSubQuadStatue;
     rclcpp::TimerBase::SharedPtr mTimer;
+    rclcpp::CallbackGroup::SharedPtr mDepthCallbackGroup;
+
+    struct DepthFeatureFrame {
+        std::vector<float> sceneFeatures;
+        Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+        rclcpp::Time stamp;
+    };
 
     std::vector<double> mVecStateQuad;
     std::vector<double> mStateGlobalGoal;
 
     std::vector<std::vector<double>> mRefPath;
-    cv::Mat mLatestDepthImage;
-    bool mbHasLatestDepth;
+    DepthFeatureFrame mLatestDepthFeature;
+    bool mbHasLatestDepthFeature;
+    std::mutex mDepthFeatureMutex;
+    std::mutex mStateMutex;
     double mTimePos;
     Eigen::Quaterniond mQuat;
     Eigen::Vector3d mPos;
