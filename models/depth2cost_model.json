@@ -1,0 +1,10 @@
+{
+  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run30/model_final.pth",
+  "coefficient_dim": 29,
+  "coordinate_mode": "capture_frame",
+  "exported_at": "2026-08-17T06:28:00.576767+00:00",
+  "files": {
+    "depth2cost_cnn.onnx": "46a53b29d42336ea723ef047dc133ed232021d482cb9f8c279379d87d3da8465",
+    "depth2cost_mlp.onnx": "8e37b20b9e4ad2e815b0de4c3b7394efd98a0dcf5a8e679b747b6a893f2992a4"
+  }
+}

@@ -13,7 +13,7 @@
 
 namespace {
 constexpr size_t kWaypointDim = 10;
-constexpr size_t kCoeffDim = 14;
+constexpr size_t kCoeffDim = 29;
 } // namespace
 
 struct DepthCostInference::Impl {

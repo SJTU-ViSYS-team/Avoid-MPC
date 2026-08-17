@@ -28,24 +28,9 @@ def generate_launch_description():
             DeclareLaunchArgument("output", default_value="screen"),
             DeclareLaunchArgument("publish_clock", default_value="false"),
             DeclareLaunchArgument("visualize", default_value="false"),
-            DeclareLaunchArgument(
-                "mpc_so",
-                default_value=PathJoinSubstitution(
-                    [avoid_share, "so", "mpc_obstacle_v2.so"]
-                ),
-            ),
-            DeclareLaunchArgument(
-                "depth_cost_cnn_onnx",
-                default_value=PathJoinSubstitution(
-                    [avoid_share, "models", "depth2cost_cnn.onnx"]
-                ),
-            ),
-            DeclareLaunchArgument(
-                "depth_cost_mlp_onnx",
-                default_value=PathJoinSubstitution(
-                    [avoid_share, "models", "depth2cost_mlp.onnx"]
-                ),
-            ),
+            DeclareLaunchArgument("mpc_so"),
+            DeclareLaunchArgument("depth_cost_cnn_onnx"),
+            DeclareLaunchArgument("depth_cost_mlp_onnx"),
             DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
             Node(

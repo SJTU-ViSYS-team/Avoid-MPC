@@ -10,6 +10,39 @@ import numpy as np
 import yaml
 
 
+QUADRATIC_COEFF_NAMES = (
+    "a2x",
+    "a1x",
+    "a2y",
+    "a1y",
+    "a2z",
+    "a1z",
+    "bp",
+    "a2vx",
+    "a1vx",
+    "a2vy",
+    "a1vy",
+    "a2vz",
+    "a1vz",
+    "bv",
+    "axy",
+    "axz",
+    "ayz",
+    "axvx",
+    "axvy",
+    "axvz",
+    "ayvx",
+    "ayvy",
+    "ayvz",
+    "azvx",
+    "azvy",
+    "azvz",
+    "avxvy",
+    "avxvz",
+    "avyvz",
+)
+
+
 class high_lvl_mpc:
     """High-level quadrotor MPC using NN-predicted collision-cost coefficients."""
 
@@ -24,9 +57,7 @@ class high_lvl_mpc:
         self._s_dim = 10
         # control: ax_cmd, ay_cmd, az_cmd, yaw_dot
         self._u_dim = 4
-        # a2x, a1x, a2y, a1y, a2z, a1z, bp,
-        # a2vx, a1vx, a2vy, a1vy, a2vz, a1vz, bv
-        self._coeff_dim = 14
+        self._coeff_dim = len(QUADRATIC_COEFF_NAMES)
         self._weights_dim = self._s_dim * 2 + self._u_dim + 1
         self._initDynamics(use_drag_coefficient)
 
@@ -187,7 +218,12 @@ class high_lvl_mpc:
         return rot
 
     def eval_quadratic_collision_cost(
-        self, position, velocity, waypoint, horizon_yaw, coeff
+        self,
+        position,
+        velocity,
+        waypoint,
+        horizon_yaw,
+        coeff,
     ):
         cos_yaw = ca.cos(horizon_yaw)
         sin_yaw = ca.sin(horizon_yaw)
@@ -215,7 +251,22 @@ class high_lvl_mpc:
             a2vz,
             a1vz,
             bv,
-        ) = [coeff[i] for i in range(14)]
+            axy,
+            axz,
+            ayz,
+            axvx,
+            axvy,
+            axvz,
+            ayvx,
+            ayvy,
+            ayvz,
+            azvx,
+            azvy,
+            azvz,
+            avxvy,
+            avxvz,
+            avyvz,
+        ) = [coeff[i] for i in range(self._coeff_dim)]
         position_cost = (
             a2x * dx * dx
             + a1x * dx
@@ -226,7 +277,7 @@ class high_lvl_mpc:
             + bp
         )
         velocity_cost = (
-            + a2vx * vx * vx
+            a2vx * vx * vx
             + a1vx * vx
             + a2vy * vy * vy
             + a1vy * vy
@@ -234,7 +285,26 @@ class high_lvl_mpc:
             + a1vz * vz
             + bv
         )
-        return position_cost + velocity_cost
+        position_cross_cost = axy * dx * dy + axz * dx * dz + ayz * dy * dz
+        position_velocity_cross_cost = (
+            axvx * dx * vx
+            + axvy * dx * vy
+            + axvz * dx * vz
+            + ayvx * dy * vx
+            + ayvy * dy * vy
+            + ayvz * dy * vz
+            + azvx * dz * vx
+            + azvy * dz * vy
+            + azvz * dz * vz
+        )
+        velocity_cross_cost = avxvy * vx * vy + avxvz * vx * vz + avyvz * vy * vz
+        return (
+            position_cost
+            + velocity_cost
+            + position_cross_cost
+            + position_velocity_cross_cost
+            + velocity_cross_cost
+        )
 
     def softplus(self, x):
         return ca.log(1 + ca.exp(x))
@@ -270,9 +340,11 @@ class high_lvl_mpc:
                     "dt": self._dt,
                     "N": self._N,
                     "parameter_layout": (
-                        "init_state + ref_state[N] + collision_coeff[14*N] + "
+                        f"init_state + ref_state[N] + "
+                        f"collision_coeff[{self._coeff_dim}*N] + "
                         "target_state + gains[4] + tau[4] + weights[25] + drone_radius"
                     ),
+                    "collision_coeff_names": list(QUADRATIC_COEFF_NAMES),
                 },
                 f,
             )
