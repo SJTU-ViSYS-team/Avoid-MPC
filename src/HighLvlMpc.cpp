@@ -1,5 +1,9 @@
 #include "HighLvlMpc.h"
 
+namespace {
+constexpr double kMinPositionZ = 0.5;
+}
+
 ObstacleAvoidanceMPC::ObstacleAvoidanceMPC() {
 }
 ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
@@ -29,6 +33,7 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
     std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ, aMaxYawDot};
     std::vector<double> xMin = std::vector<double>(mDimX, -casadi::inf);
     std::vector<double> xMax = std::vector<double>(mDimX, casadi::inf);
+    xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
 
@@ -75,6 +80,7 @@ void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
     std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ, aMaxYawDot};
     std::vector<double> xMin = std::vector<double>(mDimX, -casadi::inf);
     std::vector<double> xMax = std::vector<double>(mDimX, casadi::inf);
+    xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
     mLbw = xMin;

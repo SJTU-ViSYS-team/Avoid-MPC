@@ -32,7 +32,7 @@ avoid_mpc:
     u_a_z: 0.5
     u_yaw_dot: 1.0
 
-    collide_lambda: 15.0
+    collide_lambda: 3.0
 
     tau_a_x: 6.09837416
     tau_a_y: 6.21675029
@@ -70,10 +70,5 @@ avoid_mpc:
 
     depth_cost_cnn_onnx: ""
     depth_cost_mlp_onnx: ""
-    depth_cost_image_width: 16
-    depth_cost_image_height: 12
-    depth_cost_super_resolution: 2
-    depth_cost_min_depth: 0.1
-    depth_cost_max_depth: 15.0
     depth_cost_fov_x_half_tan: 1.0
     depth_cost_input_speed_scale: 11.0

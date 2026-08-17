@@ -12,9 +12,7 @@ public:
     ~DepthCostInference();
 
     bool Initialize(const std::string &cnnPath, const std::string &mlpPath,
-                    int imageWidth, int imageHeight, int superResolution,
-                    double minDepth, double maxDepth, double fovXHalfTan,
-                    double inputSpeedScale);
+                    double fovXHalfTan, double inputSpeedScale);
     bool IsReady() const;
 
     bool ExtractSceneFeature(const cv::Mat &depthImage,

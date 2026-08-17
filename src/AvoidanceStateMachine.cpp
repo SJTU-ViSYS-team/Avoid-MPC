@@ -102,9 +102,7 @@ void AvoidanceStateMachine::SetupMPC() {
 
     const auto &con = Param::GetConParam();
     if (!mDepthCostInference.Initialize(
-            con.depthCostCnnPath, con.depthCostMlpPath, con.depthCostImageWidth,
-            con.depthCostImageHeight, con.depthCostSuperResolution,
-            con.depthCostMinDepth, con.depthCostMaxDepth,
+            con.depthCostCnnPath, con.depthCostMlpPath,
             con.depthCostFovXHalfTan, con.depthCostInputSpeedScale)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
@@ -421,6 +419,9 @@ void AvoidanceStateMachine::Step() {
                                    x0Array[i].begin() + 10);
             }
             decay = mNodeHandle->now().seconds() - start;
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m Iter %d, time %.3f s, decay %.3f s.",
+                        iter, mNodeHandle->now().seconds() - start, decay);
         }
         if (isSafety) {
             PubCmd(u);

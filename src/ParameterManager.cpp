@@ -92,12 +92,6 @@ void ParameterManager::SetupConParam(
               std::string());
     ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,
               std::string());
-    ReadParam(nodeHandle, "depth_cost_image_width", con.depthCostImageWidth, 16);
-    ReadParam(nodeHandle, "depth_cost_image_height", con.depthCostImageHeight, 12);
-    ReadParam(nodeHandle, "depth_cost_super_resolution",
-              con.depthCostSuperResolution, 2);
-    ReadParam(nodeHandle, "depth_cost_min_depth", con.depthCostMinDepth, 1.0);
-    ReadParam(nodeHandle, "depth_cost_max_depth", con.depthCostMaxDepth, 10.0);
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
     ReadParam(nodeHandle, "depth_cost_input_speed_scale",

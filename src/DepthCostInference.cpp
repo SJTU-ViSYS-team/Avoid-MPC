@@ -14,14 +14,11 @@
 namespace {
 constexpr size_t kWaypointDim = 10;
 constexpr size_t kCoeffDim = 29;
+constexpr int kRawDepthWidth = 640;
+constexpr int kRawDepthHeight = 480;
 } // namespace
 
 struct DepthCostInference::Impl {
-    int imageWidth = 16;
-    int imageHeight = 12;
-    int superResolution = 2;
-    double minDepth = 1.0;
-    double maxDepth = 10.0;
     double fovXHalfTan = 1.0;
     double inputSpeedScale = 5.0;
     bool ready = false;
@@ -40,16 +37,9 @@ DepthCostInference::~DepthCostInference() {
 }
 
 bool DepthCostInference::Initialize(const std::string &cnnPath,
-                                    const std::string &mlpPath, int imageWidth,
-                                    int imageHeight, int superResolution,
-                                    double minDepth, double maxDepth,
+                                    const std::string &mlpPath,
                                     double fovXHalfTan,
                                     double inputSpeedScale) {
-    mImpl->imageWidth = imageWidth;
-    mImpl->imageHeight = imageHeight;
-    mImpl->superResolution = std::max(1, superResolution);
-    mImpl->minDepth = minDepth;
-    mImpl->maxDepth = maxDepth;
     mImpl->fovXHalfTan = fovXHalfTan;
     mImpl->inputSpeedScale = std::max(1e-6, inputSpeedScale);
 
@@ -112,52 +102,36 @@ bool DepthCostInference::ExtractSceneFeature(
         return false;
     }
 
-    const int rawH = depthImage.rows;
-    const int rawW = depthImage.cols;
-    const int sr = mImpl->superResolution;
-    const int pooledH = mImpl->imageHeight;
-    const int pooledW = mImpl->imageWidth;
-    const int inputH = pooledH * sr;
-    const int inputW = pooledW * sr;
-
-    std::vector<float> highRes(inputH * inputW, static_cast<float>(mImpl->maxDepth));
-    for (int r = 0; r < inputH; ++r) {
-        const int srcR = std::min(rawH - 1, r * rawH / inputH);
-        for (int c = 0; c < inputW; ++c) {
-            const int srcC = std::min(rawW - 1, c * rawW / inputW);
-            float d = DepthAtMeters(depthImage, srcR, srcC);
-            if (!std::isfinite(d) || d <= 0.0f) {
-                d = static_cast<float>(mImpl->maxDepth);
-            }
-            d = std::max(0.3f, std::min(24.0f, d));
-            highRes[r * inputW + c] = 3.0f / d - 0.6f;
-        }
+    if (depthImage.cols != kRawDepthWidth || depthImage.rows != kRawDepthHeight) {
+        std::cerr << "[DepthCostInference] expected raw depth "
+                  << kRawDepthWidth << "x" << kRawDepthHeight << ", got "
+                  << depthImage.cols << "x" << depthImage.rows << std::endl;
+        return false;
+    }
+    if (depthImage.type() != CV_16UC1 && depthImage.type() != CV_32FC1) {
+        std::cerr << "[DepthCostInference] Unsupported depth image type: "
+                  << depthImage.type() << std::endl;
+        return false;
     }
 
-    std::vector<float> depthInput(pooledH * pooledW,
-                                  -std::numeric_limits<float>::infinity());
-    for (int r = 0; r < pooledH; ++r) {
-        for (int c = 0; c < pooledW; ++c) {
-            float pooled = -std::numeric_limits<float>::infinity();
-            for (int rr = 0; rr < sr; ++rr) {
-                for (int cc = 0; cc < sr; ++cc) {
-                    pooled = std::max(
-                        pooled, highRes[(r * sr + rr) * inputW + c * sr + cc]);
-                }
-            }
-            depthInput[r * pooledW + c] = pooled;
+    std::vector<float> rawDepth(kRawDepthHeight * kRawDepthWidth);
+    for (int r = 0; r < kRawDepthHeight; ++r) {
+        for (int c = 0; c < kRawDepthWidth; ++c) {
+            rawDepth[r * kRawDepthWidth + c] =
+                DepthAtMeters(depthImage, r, c);
         }
     }
 
     Ort::MemoryInfo memoryInfo =
         Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    std::array<int64_t, 4> depthShape = {1, 1, pooledH, pooledW};
+    std::array<int64_t, 4> depthShape = {1, 1, kRawDepthHeight,
+                                         kRawDepthWidth};
     Ort::Value depthTensor = Ort::Value::CreateTensor<float>(
-        memoryInfo, depthInput.data(), depthInput.size(), depthShape.data(),
+        memoryInfo, rawDepth.data(), rawDepth.size(), depthShape.data(),
         depthShape.size());
 
     try {
-        const char *cnnInputNames[] = {"depth"};
+        const char *cnnInputNames[] = {"raw_depth"};
         const char *cnnOutputNames[] = {"scene_feature"};
         auto cnnOutputs = mImpl->cnnSession->Run(
             Ort::RunOptions{nullptr}, cnnInputNames, &depthTensor, 1,

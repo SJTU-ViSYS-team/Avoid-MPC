@@ -39,11 +39,6 @@ public:
 
         std::string depthCostCnnPath;
         std::string depthCostMlpPath;
-        int depthCostImageWidth;
-        int depthCostImageHeight;
-        int depthCostSuperResolution;
-        double depthCostMinDepth;
-        double depthCostMaxDepth;
         double depthCostFovXHalfTan;
         double depthCostInputSpeedScale;
     };
