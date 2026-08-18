@@ -39,6 +39,7 @@ public:
 
         std::string depthCostCnnPath;
         std::string depthCostMlpPath;
+        std::string depthCostAdjustmentMlpPath;
         double depthCostFovXHalfTan;
         double depthCostInputSpeedScale;
     };

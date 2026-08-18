@@ -92,6 +92,8 @@ void ParameterManager::SetupConParam(
               std::string());
     ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,
               std::string());
+    ReadParam(nodeHandle, "depth_cost_adjustment_mlp_onnx",
+              con.depthCostAdjustmentMlpPath, std::string());
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
     ReadParam(nodeHandle, "depth_cost_input_speed_scale",

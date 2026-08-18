@@ -12,6 +12,7 @@ public:
     ~DepthCostInference();
 
     bool Initialize(const std::string &cnnPath, const std::string &mlpPath,
+                    const std::string &adjustmentMlpPath,
                     double fovXHalfTan, double inputSpeedScale);
     bool IsReady() const;
 
@@ -21,10 +22,13 @@ public:
                           const Eigen::Matrix4d &Twb,
                           const std::vector<std::vector<double>> &refPath,
                           double droneRadius,
+                          std::vector<std::vector<double>> &adjustedRefPath,
                           std::vector<double> &coefficients);
     bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
                const std::vector<std::vector<double>> &refPath,
-               double droneRadius, std::vector<double> &coefficients);
+               double droneRadius,
+               std::vector<std::vector<double>> &adjustedRefPath,
+               std::vector<double> &coefficients);
 
 private:
     struct Impl;

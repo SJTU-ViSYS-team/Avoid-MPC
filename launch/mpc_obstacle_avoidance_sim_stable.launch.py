@@ -20,6 +20,9 @@ def generate_launch_description():
     stable_mlp = PathJoinSubstitution(
         [stable_model_dir, "depth2cost_mlp.onnx"]
     )
+    stable_adjustment_mlp = PathJoinSubstitution(
+        [stable_model_dir, "depth2cost_adjustment_mlp.onnx"]
+    )
     default_mpc_so = PathJoinSubstitution(
         [avoid_share, "so", "mpc_obstacle_v2.so"]
     )
@@ -36,6 +39,7 @@ def generate_launch_description():
                     "mpc_so": LaunchConfiguration("mpc_so"),
                     "depth_cost_cnn_onnx": stable_cnn,
                     "depth_cost_mlp_onnx": stable_mlp,
+                    "depth_cost_adjustment_mlp_onnx": stable_adjustment_mlp,
                 }.items(),
             ),
         ]

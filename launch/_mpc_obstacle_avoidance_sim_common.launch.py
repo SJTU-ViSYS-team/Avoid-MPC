@@ -13,6 +13,9 @@ def generate_launch_description():
     mpc_so = LaunchConfiguration("mpc_so")
     depth_cost_cnn_onnx = LaunchConfiguration("depth_cost_cnn_onnx")
     depth_cost_mlp_onnx = LaunchConfiguration("depth_cost_mlp_onnx")
+    depth_cost_adjustment_mlp_onnx = LaunchConfiguration(
+        "depth_cost_adjustment_mlp_onnx"
+    )
     con_dt = LaunchConfiguration("con_dt")
     task = LaunchConfiguration("task")
 
@@ -31,6 +34,7 @@ def generate_launch_description():
             DeclareLaunchArgument("mpc_so"),
             DeclareLaunchArgument("depth_cost_cnn_onnx"),
             DeclareLaunchArgument("depth_cost_mlp_onnx"),
+            DeclareLaunchArgument("depth_cost_adjustment_mlp_onnx"),
             DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
             Node(
@@ -79,6 +83,9 @@ def generate_launch_description():
                         "mpc_so": mpc_so,
                         "depth_cost_cnn_onnx": depth_cost_cnn_onnx,
                         "depth_cost_mlp_onnx": depth_cost_mlp_onnx,
+                        "depth_cost_adjustment_mlp_onnx": (
+                            depth_cost_adjustment_mlp_onnx
+                        ),
                         "task": task,
                         "visualize": visualize,
                     },

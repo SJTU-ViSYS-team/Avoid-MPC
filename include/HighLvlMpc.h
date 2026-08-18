@@ -13,6 +13,8 @@ public:
     void SetDroneRadius(const double droneRadius);
     void SetDroneAccelLimits(const double aMinZ, const double aMaxZ,
                              const double aMaxXy, const double aMaxYawDot);
+    void SetInitialWaypoints(
+        const std::vector<std::vector<double>> &waypoints);
 
 private:
     double mT;

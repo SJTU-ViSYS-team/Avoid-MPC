@@ -16,6 +16,9 @@ def generate_launch_description():
     latest_mlp = PathJoinSubstitution(
         [avoid_share, "models", "depth2cost_mlp.onnx"]
     )
+    latest_adjustment_mlp = PathJoinSubstitution(
+        [avoid_share, "models", "depth2cost_adjustment_mlp.onnx"]
+    )
     default_mpc_so = PathJoinSubstitution(
         [avoid_share, "so", "mpc_obstacle_v2.so"]
     )
@@ -25,6 +28,10 @@ def generate_launch_description():
             DeclareLaunchArgument("mpc_so", default_value=default_mpc_so),
             DeclareLaunchArgument("depth_cost_cnn_onnx", default_value=latest_cnn),
             DeclareLaunchArgument("depth_cost_mlp_onnx", default_value=latest_mlp),
+            DeclareLaunchArgument(
+                "depth_cost_adjustment_mlp_onnx",
+                default_value=latest_adjustment_mlp,
+            ),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(common_launch),
                 launch_arguments={
@@ -34,6 +41,9 @@ def generate_launch_description():
                     ),
                     "depth_cost_mlp_onnx": LaunchConfiguration(
                         "depth_cost_mlp_onnx"
+                    ),
+                    "depth_cost_adjustment_mlp_onnx": LaunchConfiguration(
+                        "depth_cost_adjustment_mlp_onnx"
                     ),
                 }.items(),
             ),

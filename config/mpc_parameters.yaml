@@ -17,7 +17,7 @@ avoid_mpc:
     goal_a_z: 0.0
 
     path_p_x: 0.0
-    path_p_y: 5.0
+    path_p_y: 15.0
     path_p_z: 50.0
     path_yaw: 10.0
     path_v_x: 0.0
@@ -27,12 +27,12 @@ avoid_mpc:
     path_a_y: 1.0
     path_a_z: 1.0
 
-    u_a_x: 0.3
-    u_a_y: 0.3
+    u_a_x: 0.5
+    u_a_y: 0.5
     u_a_z: 0.5
     u_yaw_dot: 1.0
 
-    collide_lambda: 3.0
+    collide_lambda: 40.0
 
     tau_a_x: 6.09837416
     tau_a_y: 6.21675029
@@ -45,7 +45,7 @@ avoid_mpc:
     gain_yaw_dot: 1.0
 
     speed: 6.0
-    drone_radius: 1.0
+    drone_radius: 0.6
 
     a_min_z: 5.0
     a_max_z: 15.0
@@ -70,5 +70,6 @@ avoid_mpc:
 
     depth_cost_cnn_onnx: ""
     depth_cost_mlp_onnx: ""
+    depth_cost_adjustment_mlp_onnx: ""
     depth_cost_fov_x_half_tan: 1.0
     depth_cost_input_speed_scale: 11.0

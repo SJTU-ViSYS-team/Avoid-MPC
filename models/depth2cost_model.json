@@ -1,5 +1,5 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run48/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run53/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "depth_preprocessing": {
@@ -29,9 +29,16 @@
       64
     ]
   },
-  "exported_at": "2026-08-18T04:58:27.167912+00:00",
+  "exported_at": "2026-08-18T07:42:02.573951+00:00",
   "files": {
-    "depth2cost_cnn.onnx": "17cdd5debd18dada5e21a02cb9848d0a158711481b760adb3a0c44e8b1078aef",
-    "depth2cost_mlp.onnx": "7094f4e6d54d861042ebd5b3c6c424707082ffee8e8cbfa782805ba30bb068b6"
+    "depth2cost_adjustment_mlp.onnx": "cbc87d7f9d4e830197803ebcd4152d8972965e15102382ec92fd4f748bb5325b",
+    "depth2cost_cnn.onnx": "77262352fa021df099502fc1a814c6b68693c8f00f69a91809fbd10b079fd832",
+    "depth2cost_mlp.onnx": "8179ce42f3942d65ecfd190630aa8de3f00817374f64db6382c887a46870200e"
+  },
+  "waypoint_adjustment": {
+    "apply_only_to_inflated_obstacle_collisions": true,
+    "output_dim": 3,
+    "output_frame": "horizon",
+    "output_name": "waypoint_delta"
   }
 }

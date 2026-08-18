@@ -1,5 +1,7 @@
 #include "HighLvlMpc.h"
 
+#include <algorithm>
+
 namespace {
 constexpr double kMinPositionZ = 0.5;
 }
@@ -94,6 +96,23 @@ void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
         mUbw.insert(mUbw.end(), xMax.begin(), xMax.end());
         mLbg.insert(mLbg.end(), gMin.begin(), gMin.end());
         mUbg.insert(mUbg.end(), gMax.begin(), gMax.end());
+    }
+}
+void ObstacleAvoidanceMPC::SetInitialWaypoints(
+    const std::vector<std::vector<double>> &waypoints) {
+    const size_t waypointCount =
+        std::min(waypoints.size(), static_cast<size_t>(mN + 1));
+    for (size_t k = 0; k < waypointCount; ++k) {
+        if (waypoints[k].size() < 3) {
+            continue;
+        }
+        const size_t stateOffset = k * static_cast<size_t>(mDimX + mDimU);
+        if (stateOffset + 2 >= mNlpW0.size()) {
+            break;
+        }
+        mNlpW0[stateOffset + 0] = waypoints[k][0];
+        mNlpW0[stateOffset + 1] = waypoints[k][1];
+        mNlpW0[stateOffset + 2] = waypoints[k][2];
     }
 }
 void ObstacleAvoidanceMPC::Solve(const std::vector<double> &vecRefStates,

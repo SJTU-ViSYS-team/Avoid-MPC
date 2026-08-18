@@ -6,6 +6,7 @@
 #include <cv_bridge/cv_bridge.hpp>
 #include <functional>
 #include <stdexcept>
+#include <utility>
 
 AvoidanceStateMachine::AvoidanceStateMachine(
     const rclcpp::Node::SharedPtr &nodeHandle)
@@ -103,6 +104,7 @@ void AvoidanceStateMachine::SetupMPC() {
     const auto &con = Param::GetConParam();
     if (!mDepthCostInference.Initialize(
             con.depthCostCnnPath, con.depthCostMlpPath,
+            con.depthCostAdjustmentMlpPath,
             con.depthCostFovXHalfTan, con.depthCostInputSpeedScale)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
@@ -298,13 +300,17 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
     depthPosition = depthFrame.Twb.block<3, 1>(0, 3);
     const Eigen::Matrix3d depthRotation = depthFrame.Twb.block<3, 3>(0, 0);
     depthYaw = std::atan2(depthRotation(1, 0), depthRotation(0, 0));
+    std::vector<std::vector<double>> adjustedRefPath;
     if (!mDepthCostInference.QueryWithFeature(
             depthFrame.sceneFeatures, depthFrame.Twb, mRefPath,
-            Param::GetConParam().droneRadius, coefficients)) {
+            Param::GetConParam().droneRadius, adjustedRefPath,
+            coefficients)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Depth cost MLP inference failed.");
+                     "\033[95m[MPC]\033[0m Waypoint adjustment or depth cost MLP inference failed.");
         return false;
     }
+    mRefPath = std::move(adjustedRefPath);
+    mHighLvlMpc.SetInitialWaypoints(mRefPath);
     return true;
 }
 
