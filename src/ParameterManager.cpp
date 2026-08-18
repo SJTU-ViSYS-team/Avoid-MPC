@@ -88,6 +88,22 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "slow_down_kp", con.slowDownKp, 0.0);
     ReadParam(nodeHandle, "slow_down_kd", con.slowDownKd, 0.0);
 
+    ReadParam(nodeHandle, "tau_fit_enable", con.tauFitEnable, false);
+    ReadParam(nodeHandle, "tau_fit_command_delay", con.tauFitCommandDelay,
+              0.03);
+    ReadParam(nodeHandle, "tau_fit_min", con.tauFitMin, 1.0);
+    ReadParam(nodeHandle, "tau_fit_max", con.tauFitMax, 30.0);
+    ReadParam(nodeHandle, "tau_fit_forgetting_factor",
+              con.tauFitForgettingFactor, 0.995);
+    ReadParam(nodeHandle, "tau_fit_min_excitation", con.tauFitMinExcitation,
+              0.5);
+    ReadParam(nodeHandle, "tau_fit_warmup_samples", con.tauFitWarmupSamples,
+              100);
+    ReadParam(nodeHandle, "tau_fit_apply_time_constant",
+              con.tauFitApplyTimeConstant, 2.0);
+    ReadParam(nodeHandle, "tau_fit_max_apply_rate", con.tauFitMaxApplyRate,
+              2.0);
+
     ReadParam(nodeHandle, "depth_cost_cnn_onnx", con.depthCostCnnPath,
               std::string());
     ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,

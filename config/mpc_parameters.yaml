@@ -17,7 +17,7 @@ avoid_mpc:
     goal_a_z: 0.0
 
     path_p_x: 0.0
-    path_p_y: 15.0
+    path_p_y: 10.0
     path_p_z: 50.0
     path_yaw: 10.0
     path_v_x: 0.0
@@ -27,16 +27,16 @@ avoid_mpc:
     path_a_y: 1.0
     path_a_z: 1.0
 
-    u_a_x: 0.5
-    u_a_y: 0.5
+    u_a_x: 0.3
+    u_a_y: 0.3
     u_a_z: 0.5
     u_yaw_dot: 1.0
 
     collide_lambda: 40.0
 
-    tau_a_x: 6.09837416
-    tau_a_y: 6.21675029
-    tau_a_z: 15.79816293
+    tau_a_x: 8.0
+    tau_a_y: 8.0
+    tau_a_z: 12.0
     tau_yaw_dot: 0.0
 
     gain_a_x: 0.999999
@@ -45,7 +45,7 @@ avoid_mpc:
     gain_yaw_dot: 1.0
 
     speed: 6.0
-    drone_radius: 0.6
+    drone_radius: 0.5
 
     a_min_z: 5.0
     a_max_z: 15.0
@@ -60,11 +60,23 @@ avoid_mpc:
             0.0, -1.0, 0.0, 0.01,
             0.0, 0.0, 0.0, 1.0]
 
-    decay: 0.0
-    use_odom_est: false
+    decay: 0.003
+    use_odom_est: true
 
     slow_down_kp: 0.3
     slow_down_kd: 0.3
+
+    # Online acceleration-response identification. Keep disabled in the base
+    # configuration; simulation launch files explicitly enable it.
+    tau_fit_enable: true
+    tau_fit_command_delay: 0.03
+    tau_fit_min: 1.0
+    tau_fit_max: 30.0
+    tau_fit_forgetting_factor: 0.995
+    tau_fit_min_excitation: 0.5
+    tau_fit_warmup_samples: 100
+    tau_fit_apply_time_constant: 2.0
+    tau_fit_max_apply_rate: 2.0
 
     only_trust_vel: false
 

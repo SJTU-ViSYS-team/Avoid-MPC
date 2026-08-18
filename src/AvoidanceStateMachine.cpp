@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cv_bridge/cv_bridge.hpp>
 #include <functional>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -12,7 +14,10 @@ AvoidanceStateMachine::AvoidanceStateMachine(
     const rclcpp::Node::SharedPtr &nodeHandle)
     : mNodeHandle(nodeHandle), mbIsReceiveOdom(false), mTakeoffLandTime(0.0),
       mTakeoffLandZ(0.0), mStatueQuad(0), mStateProcess(INIT),
-      mCogFilter(10, 0.8), mVecStateQuad(10), mbHasLatestDepthFeature(false),
+      mCogFilter(10, 0.8), mParamTauFitEnable(false),
+      mLastTauStatusTime(-1.0), mLastTauLogTime(-1.0),
+      mLastTauReady{{false, false, false}}, mVecStateQuad(10),
+      mbHasLatestDepthFeature(false),
       mTimePos(0.0), mQuat(Eigen::Quaterniond::Identity()),
       mPos(Eigen::Vector3d::Zero()), mVel(Eigen::Vector3d::Zero()),
       mAcc(Eigen::Vector3d::Zero()) {
@@ -72,17 +77,18 @@ void AvoidanceStateMachine::GetInitPath() {
     mRefPath[mMpcN - 1] = {goalx, goaly, goalz, 0, mSpeed, 0, 0, 0, 0, 0};
 }
 void AvoidanceStateMachine::SetupMPC() {
-    mMpcDt = Param::GetConParam().dt;
-    mConDt = Param::GetConParam().conDt;
-    mMpcT = Param::GetConParam().T;
+    const auto &con = Param::GetConParam();
+    mMpcDt = con.dt;
+    mConDt = con.conDt;
+    mMpcT = con.T;
     mStrTask = Param::GetTaskParam().task;
     mParamDecay = Param::GetConParam().decay;
     mMpcN = mMpcT / mMpcDt;
     mHighLvlMpc =
         ObstacleAvoidanceMPC(mMpcT, mMpcDt, Param::GetConParam().soPath);
-    mHighLvlMpc.SetupWeights(Param::GetConParam().weights);
-    mHighLvlMpc.SetupTau(Param::GetConParam().taus);
-    mHighLvlMpc.SetupGains(Param::GetConParam().gains);
+    mHighLvlMpc.SetupWeights(con.weights);
+    mHighLvlMpc.SetupTau(con.taus);
+    mHighLvlMpc.SetupGains(con.gains);
     mHighLvlMpc.SetDroneAccelLimits(
         Param::GetConParam().aMinZ, Param::GetConParam().aMaxZ,
         Param::GetConParam().aMaxXy, Param::GetConParam().aMaxYawDot);
@@ -101,7 +107,25 @@ void AvoidanceStateMachine::SetupMPC() {
     mParamSlowDownKp = Param::GetConParam().slowDownKp;
     mParamSlowDownKd = Param::GetConParam().slowDownKd;
 
-    const auto &con = Param::GetConParam();
+    mAppliedTaus = con.taus;
+    OnlineTauEstimator::Config tauConfig;
+    tauConfig.enabled = con.tauFitEnable;
+    tauConfig.commandDelay = con.tauFitCommandDelay;
+    tauConfig.tauMin = con.tauFitMin;
+    tauConfig.tauMax = con.tauFitMax;
+    tauConfig.forgettingFactor = con.tauFitForgettingFactor;
+    tauConfig.minExcitation = con.tauFitMinExcitation;
+    tauConfig.warmupSamples =
+        static_cast<std::size_t>(std::max(1, con.tauFitWarmupSamples));
+    tauConfig.applyTimeConstant = con.tauFitApplyTimeConstant;
+    tauConfig.maxApplyRate = con.tauFitMaxApplyRate;
+    mParamTauFitEnable = con.tauFitEnable;
+    mTauEstimator.Configure(tauConfig,
+                            {{con.taus[0], con.taus[1], con.taus[2]}});
+    RCLCPP_INFO(mNodeHandle->get_logger(),
+                "\033[95m[MPC]\033[0m Online tau fitting is %s.",
+                mParamTauFitEnable ? "enabled" : "disabled");
+
     if (!mDepthCostInference.Initialize(
             con.depthCostCnnPath, con.depthCostMlpPath,
             con.depthCostAdjustmentMlpPath,
@@ -127,6 +151,9 @@ void AvoidanceStateMachine::SetupROS() {
             "/bfctrl/takeoff_land", rclcpp::QoS(200));
     mPubTrajVis = mNodeHandle->create_publisher<nav_msgs::msg::Path>(
         "Path", rclcpp::QoS(100));
+    mPubTauFitStatus =
+        mNodeHandle->create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
+            "/avoid_mpc/tau_fit/status", rclcpp::QoS(10));
     mSubOdom = mNodeHandle->create_subscription<nav_msgs::msg::Odometry>(
         "/bfctrl/local_odom", status_qos,
         std::bind(&AvoidanceStateMachine::OdomCallback, this, _1));
@@ -178,23 +205,31 @@ void AvoidanceStateMachine::OdomCallback(
 
 void AvoidanceStateMachine::IMUCallback(
     const sensor_msgs::msg::Imu::ConstSharedPtr msg) {
-    std::lock_guard<std::mutex> lock(mStateMutex);
-    Eigen::Vector3d accb(msg->linear_acceleration.x, msg->linear_acceleration.y,
-                         msg->linear_acceleration.z);
-    Eigen::Vector3d accbFiltered = mCogFilter.filter(accb);
-    if (mParamIsUseOdomEstimate) {
-        double curTime = mNodeHandle->now().seconds();
-        double dt = curTime - mTimePos;
-        mPos += mVel * dt + 0.5 * mAcc * dt * dt;
-        mVel += mAcc * dt;
-        mTimePos = curTime;
+    const double sampleTime = mNodeHandle->now().seconds();
+    Eigen::Vector3d worldAcceleration;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        Eigen::Vector3d accb(msg->linear_acceleration.x,
+                             msg->linear_acceleration.y,
+                             msg->linear_acceleration.z);
+        Eigen::Vector3d accbFiltered = mCogFilter.filter(accb);
+        if (mParamIsUseOdomEstimate) {
+            double dt = sampleTime - mTimePos;
+            mPos += mVel * dt + 0.5 * mAcc * dt * dt;
+            mVel += mAcc * dt;
+            mTimePos = sampleTime;
+        }
+        if (mParamOnlyTrustVel) {
+            mQuat = Eigen::Quaterniond(msg->orientation.w,
+                                       msg->orientation.x,
+                                       msg->orientation.y,
+                                       msg->orientation.z);
+        }
+        mAcc = mQuat.toRotationMatrix() * accbFiltered -
+               Eigen::Vector3d(0, 0, 9.81);
+        worldAcceleration = mAcc;
     }
-    if (mParamOnlyTrustVel) {
-        mQuat = Eigen::Quaterniond(msg->orientation.w, msg->orientation.x,
-                                   msg->orientation.y, msg->orientation.z);
-    }
-    mAcc =
-        mQuat.toRotationMatrix() * accbFiltered - Eigen::Vector3d(0, 0, 9.81);
+    mTauEstimator.AddAccelerationSample(sampleTime, worldAcceleration);
 }
 void AvoidanceStateMachine::DepthCallback(
     const sensor_msgs::msg::Image::ConstSharedPtr msg) {
@@ -344,6 +379,9 @@ std::vector<double> AvoidanceStateMachine::GetRefStates(
 
 void AvoidanceStateMachine::Step() {
     double curTime = mNodeHandle->now().seconds();
+    if (mStateProcess != TASK) {
+        mTauEstimator.SetActive(false, curTime);
+    }
     switch (mStateProcess) {
     case INIT: {
         bool isReceiveOdom = false;
@@ -402,6 +440,7 @@ void AvoidanceStateMachine::Step() {
     case TASK: {
         std::vector<double> u;
         std::vector<std::vector<double>> x0Array;
+        UpdateOnlineTau(curTime);
         GetInitPath();
         bool isSafety = true;
         double decay = mParamDecay;
@@ -449,6 +488,7 @@ void AvoidanceStateMachine::Step() {
         }
     }
     }
+    PublishTauFitStatus(curTime);
 }
 void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
     quadrotor_msgs::msg::Command cmdMsg;
@@ -459,8 +499,13 @@ void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
     cmdMsg.acceleration.z = u[2];
     cmdMsg.yaw = 0;
     mPubCmd->publish(cmdMsg);
+    const double commandTime = rclcpp::Time(cmdMsg.header.stamp).seconds();
+    mTauEstimator.SetActive(true, commandTime);
+    mTauEstimator.RecordCommand(commandTime,
+                                Eigen::Vector3d(u[0], u[1], u[2]));
 }
 void AvoidanceStateMachine::PubSlowDownCmd() {
+    mTauEstimator.SetActive(false, mNodeHandle->now().seconds());
     Eigen::Vector3d vel;
     Eigen::Vector3d acc;
     {
@@ -485,6 +530,99 @@ void AvoidanceStateMachine::PubSlowDownCmd() {
     cmdMsg.acceleration.z = az;
     cmdMsg.yaw = 0;
     mPubCmd->publish(cmdMsg);
+}
+void AvoidanceStateMachine::UpdateOnlineTau(double curTime) {
+    if (!mParamTauFitEnable || mAppliedTaus.size() < 4) {
+        return;
+    }
+    const auto applied = mTauEstimator.UpdateAppliedTau(curTime);
+    for (std::size_t axis = 0; axis < OnlineTauEstimator::kAxisCount;
+         ++axis) {
+        mAppliedTaus[axis] = applied[axis];
+    }
+    mHighLvlMpc.SetupTau(mAppliedTaus);
+}
+void AvoidanceStateMachine::PublishTauFitStatus(double curTime) {
+    constexpr double kStatusPeriod = 0.2;
+    if (mLastTauStatusTime >= 0.0 && curTime >= mLastTauStatusTime &&
+        curTime - mLastTauStatusTime < kStatusPeriod) {
+        return;
+    }
+    mLastTauStatusTime = curTime;
+
+    const auto statuses = mTauEstimator.GetStatus();
+    const std::array<const char *, OnlineTauEstimator::kAxisCount> axisNames = {
+        {"x", "y", "z"}};
+    diagnostic_msgs::msg::DiagnosticArray message;
+    message.header.stamp = mNodeHandle->now();
+
+    auto formatDouble = [](double value) {
+        std::ostringstream stream;
+        stream << std::fixed << std::setprecision(6) << value;
+        return stream.str();
+    };
+    auto addValue = [](diagnostic_msgs::msg::DiagnosticStatus &status,
+                       const std::string &key, const std::string &value) {
+        diagnostic_msgs::msg::KeyValue item;
+        item.key = key;
+        item.value = value;
+        status.values.push_back(item);
+    };
+
+    for (std::size_t axis = 0; axis < OnlineTauEstimator::kAxisCount;
+         ++axis) {
+        diagnostic_msgs::msg::DiagnosticStatus status;
+        status.name = std::string("avoid_mpc/tau_fit/") + axisNames[axis];
+        status.hardware_id = "avoid_mpc";
+        if (!mParamTauFitEnable) {
+            status.level = diagnostic_msgs::msg::DiagnosticStatus::STALE;
+            status.message = "disabled";
+        } else if (statuses[axis].ready) {
+            status.level = diagnostic_msgs::msg::DiagnosticStatus::OK;
+            status.message = "ready";
+        } else {
+            status.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
+            status.message = "collecting";
+        }
+        addValue(status, "candidate_tau",
+                 formatDouble(statuses[axis].candidateTau));
+        addValue(status, "applied_tau",
+                 formatDouble(statuses[axis].appliedTau));
+        addValue(status, "rmse", formatDouble(statuses[axis].rmse));
+        addValue(status, "standard_deviation",
+                 formatDouble(statuses[axis].standardDeviation));
+        addValue(status, "excitation",
+                 formatDouble(statuses[axis].excitation));
+        addValue(status, "valid_samples",
+                 std::to_string(statuses[axis].validSamples));
+        addValue(status, "ready", statuses[axis].ready ? "true" : "false");
+        message.status.push_back(status);
+
+        if (mParamTauFitEnable &&
+            statuses[axis].ready != mLastTauReady[axis]) {
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "\033[95m[MPC]\033[0m Tau fit axis %s is now %s.",
+                        axisNames[axis],
+                        statuses[axis].ready ? "ready" : "not ready");
+            mLastTauReady[axis] = statuses[axis].ready;
+        }
+    }
+    mPubTauFitStatus->publish(message);
+
+    if (mParamTauFitEnable &&
+        (mLastTauLogTime < 0.0 || curTime < mLastTauLogTime ||
+         curTime - mLastTauLogTime >= 1.0)) {
+        mLastTauLogTime = curTime;
+        RCLCPP_INFO(
+            mNodeHandle->get_logger(),
+            "\033[95m[MPC]\033[0m Tau fit candidate [%.3f %.3f %.3f], "
+            "applied [%.3f %.3f %.3f], samples [%zu %zu %zu].",
+            statuses[0].candidateTau, statuses[1].candidateTau,
+            statuses[2].candidateTau, statuses[0].appliedTau,
+            statuses[1].appliedTau, statuses[2].appliedTau,
+            statuses[0].validSamples, statuses[1].validSamples,
+            statuses[2].validSamples);
+    }
 }
 void AvoidanceStateMachine::PathVisualization(
     const std::vector<std::vector<double>> &x0Array) {

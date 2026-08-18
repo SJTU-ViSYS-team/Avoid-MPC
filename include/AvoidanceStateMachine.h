@@ -3,6 +3,9 @@
 #include "COGFilter.h"
 #include "DepthCostInference.h"
 #include "HighLvlMpc.h"
+#include "OnlineTauEstimator.h"
+#include <array>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <Eigen/Geometry>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
@@ -51,6 +54,8 @@ private:
     void Step();
     void PubCmd(std::vector<double> &u);
     void PubSlowDownCmd();
+    void UpdateOnlineTau(double curTime);
+    void PublishTauFitStatus(double curTime);
     bool QueryDepthCostCoefficients(std::vector<double> &coefficients,
                                     Eigen::Vector3d &depthPosition,
                                     double &depthYaw);
@@ -90,11 +95,19 @@ private:
     DepthCostInference mDepthCostInference;
 
     COGFilter mCogFilter;
+    OnlineTauEstimator mTauEstimator;
+    std::vector<double> mAppliedTaus;
+    bool mParamTauFitEnable;
+    double mLastTauStatusTime;
+    double mLastTauLogTime;
+    std::array<bool, OnlineTauEstimator::kAxisCount> mLastTauReady;
 
     rclcpp::Publisher<quadrotor_msgs::msg::Command>::SharedPtr mPubCmd;
     rclcpp::Publisher<quadrotor_msgs::msg::TakeoffLand>::SharedPtr
         mPubTakeoffLand;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr mPubTrajVis;
+    rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
+        mPubTauFitStatus;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr mSubOdom;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr mSubDepth;

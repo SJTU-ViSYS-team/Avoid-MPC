@@ -37,6 +37,16 @@ public:
         double slowDownKp;
         double slowDownKd;
 
+        bool tauFitEnable;
+        double tauFitCommandDelay;
+        double tauFitMin;
+        double tauFitMax;
+        double tauFitForgettingFactor;
+        double tauFitMinExcitation;
+        int tauFitWarmupSamples;
+        double tauFitApplyTimeConstant;
+        double tauFitMaxApplyRate;
+
         std::string depthCostCnnPath;
         std::string depthCostMlpPath;
         std::string depthCostAdjustmentMlpPath;

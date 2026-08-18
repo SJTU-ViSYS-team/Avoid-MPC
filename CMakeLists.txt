@@ -17,6 +17,7 @@ find_package(cv_bridge REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(quadrotor_msgs REQUIRED)
 find_package(OpenCV 4 REQUIRED)
 find_package(Eigen3 3.1.0 REQUIRED)
@@ -37,6 +38,7 @@ add_executable(mpc_obstacle_avoidance_node
   src/AvoidanceStateMachine.cpp
   src/ParameterManager.cpp
   src/COGFilter.cpp
+  src/OnlineTauEstimator.cpp
 )
 
 ament_target_dependencies(mpc_obstacle_avoidance_node
@@ -45,6 +47,7 @@ ament_target_dependencies(mpc_obstacle_avoidance_node
   sensor_msgs
   nav_msgs
   geometry_msgs
+  diagnostic_msgs
   quadrotor_msgs
 )
 
@@ -65,6 +68,18 @@ install(DIRECTORY config launch so models
   DESTINATION share/${PROJECT_NAME}
   OPTIONAL
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_online_tau_estimator
+    test/test_online_tau_estimator.cpp
+    src/OnlineTauEstimator.cpp
+  )
+  target_include_directories(test_online_tau_estimator PRIVATE
+    include
+    ${EIGEN3_INCLUDE_DIR}
+  )
+endif()
 
 ament_export_dependencies(rclcpp)
 ament_package()

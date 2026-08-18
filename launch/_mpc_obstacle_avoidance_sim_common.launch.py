@@ -18,6 +18,7 @@ def generate_launch_description():
     )
     con_dt = LaunchConfiguration("con_dt")
     task = LaunchConfiguration("task")
+    tau_fit_enable = LaunchConfiguration("tau_fit_enable")
 
     avoid_share = FindPackageShare("avoid_mpc")
     mpc_params = PathJoinSubstitution([avoid_share, "config", "mpc_parameters.yaml"])
@@ -37,6 +38,7 @@ def generate_launch_description():
             DeclareLaunchArgument("depth_cost_adjustment_mlp_onnx"),
             DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
+            DeclareLaunchArgument("tau_fit_enable", default_value="true"),
             Node(
                 package="airsim_ros2_pkgs",
                 executable="airsim_node",
@@ -88,6 +90,7 @@ def generate_launch_description():
                         ),
                         "task": task,
                         "visualize": visualize,
+                        "tau_fit_enable": tau_fit_enable,
                     },
                 ],
                 remappings=[
