@@ -13,7 +13,7 @@
 
 namespace {
 constexpr size_t kWaypointDim = 10;
-constexpr size_t kCoeffDim = 29;
+constexpr size_t kCoeffDim = 28;
 constexpr int kRawDepthWidth = 640;
 constexpr int kRawDepthHeight = 480;
 } // namespace

@@ -1,6 +1,6 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run34/model_final.pth",
-  "coefficient_dim": 29,
+  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run48/model_final.pth",
+  "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "depth_preprocessing": {
     "clamp": [
@@ -29,9 +29,9 @@
       64
     ]
   },
-  "exported_at": "2026-08-17T07:43:42.207163+00:00",
+  "exported_at": "2026-08-18T04:58:27.167912+00:00",
   "files": {
-    "depth2cost_cnn.onnx": "700130d139e3563e2ab1891ae696f36f01841d0b54474540f3b79ff3858d8824",
-    "depth2cost_mlp.onnx": "1e846252dc36c9ed03c32f73523e142f71378bda97c316510341c7e416b2cbf5"
+    "depth2cost_cnn.onnx": "17cdd5debd18dada5e21a02cb9848d0a158711481b760adb3a0c44e8b1078aef",
+    "depth2cost_mlp.onnx": "7094f4e6d54d861042ebd5b3c6c424707082ffee8e8cbfa782805ba30bb068b6"
   }
 }

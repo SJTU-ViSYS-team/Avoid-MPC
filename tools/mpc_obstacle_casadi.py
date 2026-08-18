@@ -17,14 +17,13 @@ QUADRATIC_COEFF_NAMES = (
     "a1y",
     "a2z",
     "a1z",
-    "bp",
+    "b",
     "a2vx",
     "a1vx",
     "a2vy",
     "a1vy",
     "a2vz",
     "a1vz",
-    "bv",
     "axy",
     "axz",
     "ayz",
@@ -243,14 +242,13 @@ class high_lvl_mpc:
             a1y,
             a2z,
             a1z,
-            bp,
+            b,
             a2vx,
             a1vx,
             a2vy,
             a1vy,
             a2vz,
             a1vz,
-            bv,
             axy,
             axz,
             ayz,
@@ -274,7 +272,7 @@ class high_lvl_mpc:
             + a1y * dy
             + a2z * dz * dz
             + a1z * dz
-            + bp
+            + b
         )
         velocity_cost = (
             a2vx * vx * vx
@@ -283,7 +281,6 @@ class high_lvl_mpc:
             + a1vy * vy
             + a2vz * vz * vz
             + a1vz * vz
-            + bv
         )
         position_cross_cost = axy * dx * dy + axz * dx * dz + ayz * dy * dz
         position_velocity_cross_cost = (
