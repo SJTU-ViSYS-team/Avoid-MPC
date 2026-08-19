@@ -1,9 +1,11 @@
 #include "HighLvlMpc.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace {
 constexpr double kMinPositionZ = 0.5;
+constexpr double kSdfHardConstraintLowerBound = 0.0;
 }
 
 ObstacleAvoidanceMPC::ObstacleAvoidanceMPC() {
@@ -13,13 +15,12 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
     mT = T;
     mDt = dt;
     mN = T / dt;
-    mDimX = 10;
-    mDimU = 4;
+    mDimX = 9;
+    mDimU = 3;
 
     double aMinZ = 1.;
     double aMaxZ = 20.;
     double aMaxXy = 10.;
-    double aMaxYawDot = 10.;
     casadi::Dict ipopt_options;
     ipopt_options["verbose"] = false;
     ipopt_options["ipopt.tol"] = 1.e-4;
@@ -28,16 +29,17 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
     ipopt_options["ipopt.print_level"] = 0;
     ipopt_options["print_time"] = false;
 
-    std::vector<double> quadS0 = {0.0, 0.0, 0.0, 0.0, 0.0,
-                                  0.0, 0.0, 0.0, 0.0, 0.0};
-    std::vector<double> quadU0 = {0.0, 0.0, 0.0, 0.0};
-    std::vector<double> uMin = {-aMaxXy, -aMaxXy, aMinZ, -aMaxYawDot};
-    std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ, aMaxYawDot};
+    std::vector<double> quadS0(mDimX, 0.0);
+    std::vector<double> quadU0(mDimU, 0.0);
+    std::vector<double> uMin = {-aMaxXy, -aMaxXy, aMinZ};
+    std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ};
     std::vector<double> xMin = std::vector<double>(mDimX, -casadi::inf);
     std::vector<double> xMax = std::vector<double>(mDimX, casadi::inf);
     xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
+    const std::vector<double> sdfMin = {kSdfHardConstraintLowerBound};
+    const std::vector<double> sdfMax = {casadi::inf};
 
     mNlpW0 = quadS0;
     mLbw = xMin;
@@ -53,14 +55,16 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
         mUbw.insert(mUbw.end(), xMax.begin(), xMax.end());
         mLbg.insert(mLbg.end(), gMin.begin(), gMin.end());
         mUbg.insert(mUbg.end(), gMax.begin(), gMax.end());
+        mLbg.insert(mLbg.end(), sdfMin.begin(), sdfMin.end());
+        mUbg.insert(mUbg.end(), sdfMax.begin(), sdfMax.end());
     }
     mSolver = casadi::nlpsol("solve", "ipopt", soPath, ipopt_options);
     ipopt_options["ipopt.max_iter"] = 10;
     mSolverFaster = casadi::nlpsol("solve", "ipopt", soPath, ipopt_options);
-    mWeights = {100, 100, 100, 300, 1,  1,  1,  0., 0., 0., 0.0, 10, 10,
-                30,  0,   1,   1,   0., 0., 0., 1., 1., 1., 1.,  1.};
-    mTau = {0.01, 0.01, 0.01, 0};
-    mGains = {1, 1, 1, 1};
+    mWeights = {100, 100, 100, 1,  1,  1,  0., 0., 0., 0.0, 10,
+                10,  0,   1,   1,  0., 0., 0., 1.,  1., 1., 1.};
+    mTau = {0.01, 0.01, 0.01};
+    mGains = {1, 1, 1};
 }
 void ObstacleAvoidanceMPC::SetupWeights(const std::vector<double> &weights) {
     mWeights = weights;
@@ -76,15 +80,16 @@ void ObstacleAvoidanceMPC::SetupGains(const std::vector<double> &gains) {
 }
 void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
                                                const double aMaxZ,
-                                               const double aMaxXy,
-                                               const double aMaxYawDot) {
-    std::vector<double> uMin = {-aMaxXy, -aMaxXy, aMinZ, -aMaxYawDot};
-    std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ, aMaxYawDot};
+                                               const double aMaxXy) {
+    std::vector<double> uMin = {-aMaxXy, -aMaxXy, aMinZ};
+    std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ};
     std::vector<double> xMin = std::vector<double>(mDimX, -casadi::inf);
     std::vector<double> xMax = std::vector<double>(mDimX, casadi::inf);
     xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
+    const std::vector<double> sdfMin = {kSdfHardConstraintLowerBound};
+    const std::vector<double> sdfMax = {casadi::inf};
     mLbw = xMin;
     mUbw = xMax;
     mLbg = gMin;
@@ -96,6 +101,8 @@ void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
         mUbw.insert(mUbw.end(), xMax.begin(), xMax.end());
         mLbg.insert(mLbg.end(), gMin.begin(), gMin.end());
         mUbg.insert(mUbg.end(), gMax.begin(), gMax.end());
+        mLbg.insert(mLbg.end(), sdfMin.begin(), sdfMin.end());
+        mUbg.insert(mUbg.end(), sdfMax.begin(), sdfMax.end());
     }
 }
 void ObstacleAvoidanceMPC::SetInitialWaypoints(
@@ -115,10 +122,9 @@ void ObstacleAvoidanceMPC::SetInitialWaypoints(
         mNlpW0[stateOffset + 2] = waypoints[k][2];
     }
 }
-void ObstacleAvoidanceMPC::Solve(const std::vector<double> &vecRefStates,
-                                 std::vector<double> &u,
-                                 std::vector<std::vector<double>> &x0Array,
-                                 bool faster) {
+double ObstacleAvoidanceMPC::Solve(
+    const std::vector<double> &vecRefStates, std::vector<double> &u,
+    std::vector<std::vector<double>> &x0Array, bool faster) {
     std::vector<double> refStatesCopy = vecRefStates;
     for (double gain : mGains) {
         refStatesCopy.push_back(gain);
@@ -145,6 +151,19 @@ void ObstacleAvoidanceMPC::Solve(const std::vector<double> &vecRefStates,
         sol = mSolver(args);
     }
     std::vector<double> sol_x0 = sol["x"].get_elements();
+    const std::vector<double> solConstraints = sol["g"].get_elements();
+
+    double minPredictedSdf = std::numeric_limits<double>::infinity();
+    for (int k = 0; k < mN; ++k) {
+        const size_t sdfIndex =
+            2 * static_cast<size_t>(mDimX) +
+            static_cast<size_t>(k) * static_cast<size_t>(mDimX + 1);
+        if (sdfIndex >= solConstraints.size()) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        minPredictedSdf =
+            std::min(minPredictedSdf, solConstraints[sdfIndex]);
+    }
 
     u.clear();
     u.resize(mDimU);
@@ -159,4 +178,5 @@ void ObstacleAvoidanceMPC::Solve(const std::vector<double> &vecRefStates,
         }
         x0Array.back().push_back(sol_x0[i]);
     }
+    return minPredictedSdf;
 }

@@ -45,19 +45,20 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "con_dt", con.conDt, 0.0);
     ReadParam(nodeHandle, "mpc_max_iter", con.maxIter, 0);
     const std::vector<std::string> weightsName = {
-        "goal_p_x", "goal_p_y", "goal_p_z", "goal_yaw",  "goal_v_x",
-        "goal_v_y", "goal_v_z", "goal_a_x", "goal_a_y",  "goal_a_z",
-        "path_p_x", "path_p_y", "path_p_z", "path_yaw",  "path_v_x",
-        "path_v_y", "path_v_z", "path_a_x", "path_a_y",  "path_a_z",
-        "u_a_x",    "u_a_y",    "u_a_z",    "u_yaw_dot", "collide_lambda"};
+        "goal_p_x", "goal_p_y", "goal_p_z", "goal_v_x", "goal_v_y",
+        "goal_v_z", "goal_a_x", "goal_a_y", "goal_a_z", "path_p_x",
+        "path_p_y", "path_p_z", "path_v_x", "path_v_y", "path_v_z",
+        "path_a_x", "path_a_y", "path_a_z", "u_a_x",    "u_a_y",
+        "u_a_z",
+        "obstacle_velocity_lambda"};
     con.weights.clear();
     for (const std::string &name : weightsName) {
         double weight = 0.0;
         ReadParam(nodeHandle, name, weight, 0.0);
         con.weights.push_back(weight);
     }
-    const std::vector<std::string> tausName = {"tau_a_x", "tau_a_y", "tau_a_z",
-                                               "tau_yaw_dot"};
+    const std::vector<std::string> tausName = {"tau_a_x", "tau_a_y",
+                                               "tau_a_z"};
     con.taus.clear();
     for (const std::string &name : tausName) {
         double tau = 0.0;
@@ -65,7 +66,7 @@ void ParameterManager::SetupConParam(
         con.taus.push_back(tau);
     }
     const std::vector<std::string> gainsName = {"gain_a_x", "gain_a_y",
-                                                "gain_a_z", "gain_yaw_dot"};
+                                                "gain_a_z"};
     con.gains.clear();
     for (const std::string &name : gainsName) {
         double gain = 0.0;
@@ -78,7 +79,6 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "a_min_z", con.aMinZ, 0.0);
     ReadParam(nodeHandle, "a_max_z", con.aMaxZ, 0.0);
     ReadParam(nodeHandle, "a_max_xy", con.aMaxXy, 0.0);
-    ReadParam(nodeHandle, "a_max_yaw_dot", con.aMaxYawDot, 0.0);
 
     ReadParam(nodeHandle, "decay", con.decay, 0.0);
 
@@ -112,8 +112,8 @@ void ParameterManager::SetupConParam(
               con.depthCostAdjustmentMlpPath, std::string());
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
-    ReadParam(nodeHandle, "depth_cost_input_speed_scale",
-              con.depthCostInputSpeedScale, con.speed);
+    ReadParam(nodeHandle, "enable_waypoint_adjustment",
+              con.enableWaypointAdjustment, true);
     RCLCPP_INFO(nodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Read con config file at %s",
                 con.soPath.c_str());

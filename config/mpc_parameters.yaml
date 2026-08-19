@@ -2,13 +2,12 @@ avoid_mpc:
   ros__parameters:
     mpc_T: 1.0
     mpc_dt: 0.033
-    mpc_max_iter: 2
+    mpc_max_iter: 1
     use_drag_coefficient: 0
 
     goal_p_x: 50.0
     goal_p_y: 50.0
     goal_p_z: 100.0
-    goal_yaw: 100.0
     goal_v_x: 1.0
     goal_v_y: 1.0
     goal_v_z: 1.0
@@ -19,7 +18,6 @@ avoid_mpc:
     path_p_x: 0.0
     path_p_y: 10.0
     path_p_z: 50.0
-    path_yaw: 10.0
     path_v_x: 0.0
     path_v_y: 1.0
     path_v_z: 1.0
@@ -30,27 +28,23 @@ avoid_mpc:
     u_a_x: 0.5
     u_a_y: 0.5
     u_a_z: 0.5
-    u_yaw_dot: 1.0
 
-    collide_lambda: 80.0
+    obstacle_velocity_lambda: 3.0
 
     tau_a_x: 8.0
     tau_a_y: 8.0
     tau_a_z: 12.0
-    tau_yaw_dot: 0.0
 
     gain_a_x: 0.999999
     gain_a_y: 0.999999
     gain_a_z: 0.999999
-    gain_yaw_dot: 1.0
 
     speed: 6.0
-    drone_radius: 1.0
+    drone_radius: 0.3
 
     a_min_z: 5.0
     a_max_z: 15.0
     a_max_xy: 10.0
-    a_max_yaw_dot: 10.0
 
     height: 1.5
     goal_x: 500.0
@@ -84,4 +78,4 @@ avoid_mpc:
     depth_cost_mlp_onnx: ""
     depth_cost_adjustment_mlp_onnx: ""
     depth_cost_fov_x_half_tan: 1.0
-    depth_cost_input_speed_scale: 11.0
+    enable_waypoint_adjustment: true

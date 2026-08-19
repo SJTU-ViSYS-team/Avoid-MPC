@@ -11,13 +11,18 @@ def generate_launch_description():
         [avoid_share, "launch", "_mpc_obstacle_avoidance_sim_common.launch.py"]
     )
     latest_cnn = PathJoinSubstitution(
-        [avoid_share, "models", "depth2cost_cnn.onnx"]
+        [avoid_share, "models", "local_sdf_direction", "depth2sdf_cnn.onnx"]
     )
     latest_mlp = PathJoinSubstitution(
-        [avoid_share, "models", "depth2cost_mlp.onnx"]
+        [avoid_share, "models", "local_sdf_direction", "depth2sdf_mlp.onnx"]
     )
     latest_adjustment_mlp = PathJoinSubstitution(
-        [avoid_share, "models", "depth2cost_adjustment_mlp.onnx"]
+        [
+            avoid_share,
+            "models",
+            "local_sdf_direction",
+            "depth2sdf_adjustment_mlp.onnx",
+        ]
     )
     default_mpc_so = PathJoinSubstitution(
         [avoid_share, "so", "mpc_obstacle_v2.so"]

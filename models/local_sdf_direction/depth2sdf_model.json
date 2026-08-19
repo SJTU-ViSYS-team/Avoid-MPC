@@ -1,0 +1,107 @@
+{
+  "checkpoint": "/home/zlz/depth2cost/exps/local_sdf_direction/run1/model_final.pth",
+  "coefficient_order": [
+    "s_a2x",
+    "s_a1x",
+    "s_a2y",
+    "s_a1y",
+    "s_a2z",
+    "s_a1z",
+    "s_b",
+    "dx_a2x",
+    "dx_a1x",
+    "dx_a2y",
+    "dx_a1y",
+    "dx_a2z",
+    "dx_a1z",
+    "dx_b",
+    "dy_a2x",
+    "dy_a1x",
+    "dy_a2y",
+    "dy_a1y",
+    "dy_a2z",
+    "dy_a1z",
+    "dy_b",
+    "dz_a2x",
+    "dz_a1x",
+    "dz_a2y",
+    "dz_a1y",
+    "dz_a2z",
+    "dz_a1z",
+    "dz_b"
+  ],
+  "coordinate_frame": "yaw_only_horizon",
+  "depth_preprocessing": {
+    "clamp": [
+      0.3,
+      24.0
+    ],
+    "input_name": "raw_depth",
+    "input_shape": [
+      1,
+      1,
+      480,
+      640
+    ],
+    "input_units": "meters",
+    "invalid_depth_replacement": 24.0,
+    "inverse_depth_offset": -0.6,
+    "inverse_depth_scale": 3.0,
+    "max_pool_kernel": [
+      10,
+      10
+    ],
+    "network_input_shape": [
+      1,
+      1,
+      48,
+      64
+    ]
+  },
+  "direction_definition": "normalized_top_k_weighted_direction_to_obstacle_surfaces",
+  "exported_at": "2026-08-19T07:37:08.974753+00:00",
+  "fields": [
+    "s",
+    "dx",
+    "dy",
+    "dz"
+  ],
+  "files": {
+    "depth2sdf_adjustment_mlp.onnx": "1b27a778c59dd0a28221fe5895b26910ecb5dad033e25cc1e6a16524081cdbd6",
+    "depth2sdf_cnn.onnx": "2c2b7d2ac2ee7a62a9dc83b1025bb5ab76958c1ea4c575db171ca8f5f5c4a236",
+    "depth2sdf_mlp.onnx": "8679e5a885313ccd94e0f0eaacffb7123c23663f0b248bc7870dbc038143450c"
+  },
+  "local_polynomial_origin": "queried_waypoint",
+  "model_type": "local_clearance_sdf_and_nearest_obstacle_direction",
+  "polynomial_basis": [
+    "a2x",
+    "a1x",
+    "a2y",
+    "a1y",
+    "a2z",
+    "a1z",
+    "b"
+  ],
+  "sdf_aggregation": {
+    "temperature_source": "training configuration",
+    "top_k": 5,
+    "weights": "softmax(-clearance / temperature)"
+  },
+  "sdf_definition": "normalized_soft_min_of_top_k_clearances",
+  "sdf_sign": "positive_free_negative_collision",
+  "waypoint_adjustment": {
+    "output_dim": 3,
+    "output_frame": "yaw_only_horizon",
+    "output_name": "waypoint_delta",
+    "target_geometry": "first_ray_hit_on_inflated_obstacle"
+  },
+  "waypoint_inputs": [
+    "wp_horizon_x",
+    "wp_horizon_y",
+    "wp_horizon_z",
+    "body_z_axis_x",
+    "body_z_axis_y",
+    "body_z_axis_z",
+    "collision_query_radius"
+  ]
+}

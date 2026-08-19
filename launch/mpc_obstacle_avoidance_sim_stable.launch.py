@@ -5,7 +5,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
-DEFAULT_STABLE_MODEL_DIR = "/home/zlz/depth2cost/exps/collision_cost/run56"
+DEFAULT_STABLE_MODEL_DIR = "/home/zlz/depth2cost/exps/local_sdf_direction/run1"
 
 
 def generate_launch_description():
@@ -15,13 +15,13 @@ def generate_launch_description():
     )
     stable_model_dir = LaunchConfiguration("stable_model_dir")
     stable_cnn = PathJoinSubstitution(
-        [stable_model_dir, "depth2cost_cnn.onnx"]
+        [stable_model_dir, "depth2sdf_cnn.onnx"]
     )
     stable_mlp = PathJoinSubstitution(
-        [stable_model_dir, "depth2cost_mlp.onnx"]
+        [stable_model_dir, "depth2sdf_mlp.onnx"]
     )
     stable_adjustment_mlp = PathJoinSubstitution(
-        [stable_model_dir, "depth2cost_adjustment_mlp.onnx"]
+        [stable_model_dir, "depth2sdf_adjustment_mlp.onnx"]
     )
     default_mpc_so = PathJoinSubstitution(
         [avoid_share, "so", "mpc_obstacle_v2.so"]

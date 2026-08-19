@@ -13,7 +13,7 @@ public:
 
     bool Initialize(const std::string &cnnPath, const std::string &mlpPath,
                     const std::string &adjustmentMlpPath,
-                    double fovXHalfTan, double inputSpeedScale);
+                    double fovXHalfTan, bool enableWaypointAdjustment);
     bool IsReady() const;
 
     bool ExtractSceneFeature(const cv::Mat &depthImage,

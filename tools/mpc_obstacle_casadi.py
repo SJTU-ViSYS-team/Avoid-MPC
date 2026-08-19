@@ -10,7 +10,7 @@ import numpy as np
 import yaml
 
 
-QUADRATIC_COEFF_NAMES = (
+POLYNOMIAL_COEFF_NAMES = (
     "a2x",
     "a1x",
     "a2y",
@@ -18,32 +18,18 @@ QUADRATIC_COEFF_NAMES = (
     "a2z",
     "a1z",
     "b",
-    "a2vx",
-    "a1vx",
-    "a2vy",
-    "a1vy",
-    "a2vz",
-    "a1vz",
-    "axy",
-    "axz",
-    "ayz",
-    "axvx",
-    "axvy",
-    "axvz",
-    "ayvx",
-    "ayvy",
-    "ayvz",
-    "azvx",
-    "azvy",
-    "azvz",
-    "avxvy",
-    "avxvz",
-    "avyvz",
 )
+FIELD_NAMES = ("s", "dx", "dy", "dz")
+FIELD_COEFF_NAMES = tuple(
+    f"{field}_{coefficient}"
+    for field in FIELD_NAMES
+    for coefficient in POLYNOMIAL_COEFF_NAMES
+)
+SDF_COEFF_DIM = len(POLYNOMIAL_COEFF_NAMES)
 
 
 class high_lvl_mpc:
-    """High-level quadrotor MPC using NN-predicted collision-cost coefficients."""
+    """High-level quadrotor MPC with a learned local-SDF hard constraint."""
 
     def __init__(self, T, dt, so_path="./nmpc.so", use_drag_coefficient=False):
         self.so_path = so_path
@@ -52,34 +38,31 @@ class high_lvl_mpc:
         self._N = int(self._T / self._dt)
         self._gz = 9.81
 
-        # state: px, py, pz, yaw, vx, vy, vz, ax, ay, az
-        self._s_dim = 10
-        # control: ax_cmd, ay_cmd, az_cmd, yaw_dot
-        self._u_dim = 4
-        self._coeff_dim = len(QUADRATIC_COEFF_NAMES)
+        # state: px, py, pz, vx, vy, vz, ax, ay, az
+        self._s_dim = 9
+        # control: ax_cmd, ay_cmd, az_cmd
+        self._u_dim = 3
+        self._coeff_dim = len(FIELD_COEFF_NAMES)
         self._weights_dim = self._s_dim * 2 + self._u_dim + 1
         self._initDynamics(use_drag_coefficient)
 
     def _initDynamics(self, use_drag_coefficient=False):
         px, py, pz = ca.SX.sym("px"), ca.SX.sym("py"), ca.SX.sym("pz")
-        yaw = ca.SX.sym("yaw")
         vx, vy, vz = ca.SX.sym("vx"), ca.SX.sym("vy"), ca.SX.sym("vz")
         ax, ay, az = ca.SX.sym("ax"), ca.SX.sym("ay"), ca.SX.sym("az")
-        self._x = ca.vertcat(px, py, pz, yaw, vx, vy, vz, ax, ay, az)
+        self._x = ca.vertcat(px, py, pz, vx, vy, vz, ax, ay, az)
 
         ax_cmd, ay_cmd, az_cmd = (
             ca.SX.sym("ax_cmd"),
             ca.SX.sym("ay_cmd"),
             ca.SX.sym("az_cmd"),
         )
-        yaw_dot = ca.SX.sym("yaw_dot")
-        self._u = ca.vertcat(ax_cmd, ay_cmd, az_cmd, yaw_dot)
+        self._u = ca.vertcat(ax_cmd, ay_cmd, az_cmd)
 
         p_dim = (
             self._s_dim
             + self._s_dim * self._N
             + self._coeff_dim * self._N
-            + 4
             + self._s_dim
             + self._u_dim * 2
             + self._weights_dim
@@ -93,13 +76,7 @@ class high_lvl_mpc:
         tau = P[tau_start_index: tau_start_index + self._u_dim]
 
         if use_drag_coefficient:
-            rotmat = self.acc2rotmat(ca.vertcat(ax, ay, az + self._gz), yaw)
-            air_drag = (
-                rotmat
-                * ca.diag([0.033, 0.033, 0.033])
-                * rotmat.T
-                * ca.vertcat(vx, vy, vz)
-            )
+            air_drag = 0.033 * ca.vertcat(vx, vy, vz)
         else:
             air_drag = ca.vertcat(0, 0, 0)
 
@@ -107,7 +84,6 @@ class high_lvl_mpc:
             vx,
             vy,
             vz,
-            yaw_dot,
             ax - air_drag[0],
             ay - air_drag[1],
             az - air_drag[2],
@@ -131,20 +107,15 @@ class high_lvl_mpc:
         self.ref_traj = P[self._s_dim: self._s_dim + self._s_dim * self._N]
         coeff_start_index = self._s_dim + self._s_dim * self._N
         coeff_size = self._coeff_dim * self._N
-        self.collision_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
-        depth_position_start_index = coeff_start_index + coeff_size
-        self.depth_position = P[
-            depth_position_start_index: depth_position_start_index + 3
-        ]
-        self.depth_yaw = P[depth_position_start_index + 3]
-        target_start_index = depth_position_start_index + 4
+        self.field_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
+        target_start_index = coeff_start_index + coeff_size
         self.target = P[target_start_index: target_start_index + self._s_dim]
 
         weights = P[-self._weights_dim - 1: -1]
         self._Q_goal = ca.diag(weights[0: self._s_dim])
         self._Q_pen = ca.diag(weights[self._s_dim: self._s_dim * 2])
         self._Q_u = ca.diag(weights[self._s_dim * 2: self._s_dim * 2 + self._u_dim])
-        self.avoidance_lambda = weights[-1]
+        self.obstacle_velocity_lambda = weights[-1]
         self.drone_radius = P[-1]
 
         self.nlp_w = [X[:, 0]]
@@ -152,7 +123,6 @@ class high_lvl_mpc:
         self.mpc_obj = 0
         fMap = F.map(self._N, "openmp")
         X_next = fMap(X[:, : self._N], U, tau, gain)
-        x0_target = self.depth_position
         for k in range(self._N):
             self.nlp_w += [U[:, k]]
             ref_index = self._s_dim * k
@@ -167,23 +137,32 @@ class high_lvl_mpc:
                 cost_gap_k = delta_p_k.T @ self._Q_pen @ delta_p_k
 
             coeff_index = self._coeff_dim * k
-            coeff = self.collision_coeffs[coeff_index: coeff_index + self._coeff_dim]
-            collision_cost = self.eval_quadratic_collision_cost(
-                X[0:3, k + 1],
-                X[4:7, k + 1],
-                x0_target[0:3],
-                self.depth_yaw,
-                coeff,
+            coeff = self.field_coeffs[coeff_index: coeff_index + self._coeff_dim]
+            dp = X[0:3, k + 1] - x_target[0:3]
+            predicted_sdf, obstacle_direction = self.eval_local_fields(
+                dp, coeff
             )
-            violation = ca.fmax(0, collision_cost)
-            cost_collide_k = self.avoidance_lambda * violation
+            obstacle_direction = obstacle_direction / ca.sqrt(
+                ca.sumsqr(obstacle_direction) + 1e-6
+            )
+            toward_obstacle_speed = ca.fmax(
+                0, ca.dot(X[3:6, k + 1], obstacle_direction)
+            )
+            cost_obstacle_velocity_k = (
+                self.obstacle_velocity_lambda * toward_obstacle_speed**2
+            )
 
-            delta_u_k = U[:, k] - [0, 0, self._gz, 0.0]
+            delta_u_k = U[:, k] - [0, 0, self._gz]
             cost_u_k = delta_u_k.T @ self._Q_u @ delta_u_k
-            self.mpc_obj += cost_goal_k + cost_u_k + cost_gap_k + cost_collide_k
+            self.mpc_obj += (
+                cost_goal_k + cost_u_k + cost_gap_k + cost_obstacle_velocity_k
+            )
 
             self.nlp_w += [X[:, k + 1]]
             self.nlp_g += [X_next[:, k] - X[:, k + 1]]
+            # The network predicts clearance after subtracting the collision
+            # query radius, so zero is the correct hard-constraint boundary.
+            self.nlp_g += [predicted_sdf]
 
         self.nlp_dict = {
             "f": self.mpc_obj,
@@ -202,122 +181,21 @@ class high_lvl_mpc:
         }
         self.solver = ca.nlpsol("solver", "ipopt", self.nlp_dict, self.ipopt_options)
 
-    def yaw_weight_rotation(self, yaw):
-        cos_yaw = ca.cos(yaw)
-        sin_yaw = ca.sin(-yaw)
-        rot = ca.SX.eye(self._s_dim)
-        rot[0, 0] = cos_yaw
-        rot[0, 1] = -sin_yaw
-        rot[1, 0] = sin_yaw
-        rot[1, 1] = cos_yaw
-        rot[4, 4] = cos_yaw
-        rot[4, 5] = -sin_yaw
-        rot[5, 4] = sin_yaw
-        rot[5, 5] = cos_yaw
-        return rot
-
-    def eval_quadratic_collision_cost(
-        self,
-        position,
-        velocity,
-        waypoint,
-        horizon_yaw,
-        coeff,
-    ):
-        cos_yaw = ca.cos(horizon_yaw)
-        sin_yaw = ca.sin(horizon_yaw)
-        dpx = position[0] - waypoint[0]
-        dpy = position[1] - waypoint[1]
-        dpz = position[2] - waypoint[2]
-        dx = cos_yaw * dpx + sin_yaw * dpy
-        dy = -sin_yaw * dpx + cos_yaw * dpy
-        dz = dpz
-        vx = cos_yaw * velocity[0] + sin_yaw * velocity[1]
-        vy = -sin_yaw * velocity[0] + cos_yaw * velocity[1]
-        vz = velocity[2]
-        (
-            a2x,
-            a1x,
-            a2y,
-            a1y,
-            a2z,
-            a1z,
-            b,
-            a2vx,
-            a1vx,
-            a2vy,
-            a1vy,
-            a2vz,
-            a1vz,
-            axy,
-            axz,
-            ayz,
-            axvx,
-            axvy,
-            axvz,
-            ayvx,
-            ayvy,
-            ayvz,
-            azvx,
-            azvy,
-            azvz,
-            avxvy,
-            avxvz,
-            avyvz,
-        ) = [coeff[i] for i in range(self._coeff_dim)]
-        position_cost = (
-            a2x * dx * dx
-            + a1x * dx
-            + a2y * dy * dy
-            + a1y * dy
-            + a2z * dz * dz
-            + a1z * dz
-            + b
-        )
-        velocity_cost = (
-            a2vx * vx * vx
-            + a1vx * vx
-            + a2vy * vy * vy
-            + a1vy * vy
-            + a2vz * vz * vz
-            + a1vz * vz
-        )
-        position_cross_cost = axy * dx * dy + axz * dx * dz + ayz * dy * dz
-        position_velocity_cross_cost = (
-            axvx * dx * vx
-            + axvy * dx * vy
-            + axvz * dx * vz
-            + ayvx * dy * vx
-            + ayvy * dy * vy
-            + ayvz * dy * vz
-            + azvx * dz * vx
-            + azvy * dz * vy
-            + azvz * dz * vz
-        )
-        velocity_cross_cost = avxvy * vx * vy + avxvz * vx * vz + avyvz * vy * vz
-        return (
-            position_cost
-            + velocity_cost
-            + position_cross_cost
-            + position_velocity_cross_cost
-            + velocity_cross_cost
-        )
+    def eval_local_fields(self, dp, coeff):
+        dx, dy, dz = dp[0], dp[1], dp[2]
+        basis = [dx * dx, dx, dy * dy, dy, dz * dz, dz, 1]
+        fields = [
+            sum(
+                coeff[field_index * SDF_COEFF_DIM + coefficient_index]
+                * basis[coefficient_index]
+                for coefficient_index in range(SDF_COEFF_DIM)
+            )
+            for field_index in range(len(FIELD_NAMES))
+        ]
+        return fields[0], ca.vertcat(*fields[1:])
 
     def softplus(self, x):
         return ca.log(1 + ca.exp(x))
-
-    def acc2rotmat(self, acc, yaw):
-        proj_xb_des = ca.veccat(ca.cos(yaw), ca.sin(yaw), 0)
-        zb_des = acc / ca.norm_2(acc)
-        yb_des = ca.cross(zb_des, proj_xb_des) / ca.norm_2(
-            ca.cross(zb_des, proj_xb_des)
-        )
-        xb_des = ca.cross(yb_des, zb_des)
-        rotmat = ca.SX.zeros(3, 3)
-        rotmat[:, 0] = xb_des
-        rotmat[:, 1] = yb_des
-        rotmat[:, 2] = zb_des
-        return rotmat
 
     def GenenateSoDescription(self):
         base_path = os.path.join(os.path.dirname(self.so_path), "description")
@@ -338,10 +216,16 @@ class high_lvl_mpc:
                     "N": self._N,
                     "parameter_layout": (
                         f"init_state + ref_state[N] + "
-                        f"collision_coeff[{self._coeff_dim}*N] + "
-                        "target_state + gains[4] + tau[4] + weights[25] + drone_radius"
+                        f"field_coeff[{self._coeff_dim}*N] + target_state + "
+                        f"gains[{self._u_dim}] + tau[{self._u_dim}] + "
+                        f"weights[{self._weights_dim}] + drone_radius"
                     ),
-                    "collision_coeff_names": list(QUADRATIC_COEFF_NAMES),
+                    "field_coeff_names": list(FIELD_COEFF_NAMES),
+                    "hard_constraint": "predicted_sdf >= 0",
+                    "stage_cost": (
+                        "obstacle_velocity_lambda * "
+                        "max(0, velocity dot normalize(direction))^2"
+                    ),
                 },
                 f,
             )
@@ -413,7 +297,6 @@ def read_params_from_yaml(yaml_path):
         "goal_p_x",
         "goal_p_y",
         "goal_p_z",
-        "goal_yaw",
         "goal_v_x",
         "goal_v_y",
         "goal_v_z",
@@ -423,7 +306,6 @@ def read_params_from_yaml(yaml_path):
         "path_p_x",
         "path_p_y",
         "path_p_z",
-        "path_yaw",
         "path_v_x",
         "path_v_y",
         "path_v_z",
@@ -433,13 +315,12 @@ def read_params_from_yaml(yaml_path):
         "u_a_x",
         "u_a_y",
         "u_a_z",
-        "u_yaw_dot",
-        "collide_lambda",
+        "obstacle_velocity_lambda",
     ):
         weights.append(files[name])
-    for name in ("tau_a_x", "tau_a_y", "tau_a_z", "tau_yaw_dot"):
+    for name in ("tau_a_x", "tau_a_y", "tau_a_z"):
         tau.append(files[name])
-    for name in ("gain_a_x", "gain_a_y", "gain_a_z", "gain_yaw_dot"):
+    for name in ("gain_a_x", "gain_a_y", "gain_a_z"):
         gain.append(files[name])
 
     use_drag_coefficient = int(files["use_drag_coefficient"]) == 1

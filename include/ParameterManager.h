@@ -27,7 +27,6 @@ public:
         double aMinZ;
         double aMaxZ;
         double aMaxXy;
-        double aMaxYawDot;
 
         double decay;
 
@@ -51,7 +50,7 @@ public:
         std::string depthCostMlpPath;
         std::string depthCostAdjustmentMlpPath;
         double depthCostFovXHalfTan;
-        double depthCostInputSpeedScale;
+        bool enableWaypointAdjustment;
     };
     struct TaskParam {
         std::string task;

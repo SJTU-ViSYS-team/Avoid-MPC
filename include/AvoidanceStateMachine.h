@@ -37,7 +37,6 @@ private:
     inline void GetInitPath();
     void SetupMPC();
     void SetupROS();
-    double GetYawFromPuat(double qw, double qx, double qy, double qz);
     void OdomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
     void IMUCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
     void DepthCallback(const sensor_msgs::msg::Image::ConstSharedPtr msg);
@@ -56,16 +55,13 @@ private:
     void PubSlowDownCmd();
     void UpdateOnlineTau(double curTime);
     void PublishTauFitStatus(double curTime);
-    bool QueryDepthCostCoefficients(std::vector<double> &coefficients,
-                                    Eigen::Vector3d &depthPosition,
-                                    double &depthYaw);
-    std::vector<double> GetRefStates(const std::vector<double> &coefficients,
-                                     const Eigen::Vector3d &depthPosition,
-                                     double depthYaw);
+    bool QueryDepthCostCoefficients(std::vector<double> &coefficients);
+    std::vector<double> GetRefStates(
+        const std::vector<double> &coefficients);
 
     void PathVisualization(const std::vector<std::vector<double>> &x0Array);
     geometry_msgs::msg::Quaternion GetQuatFromAcc(double accx, double accy,
-                                                  double accz, double yaw);
+                                                  double accz);
 
 private:
     rclcpp::Node::SharedPtr mNodeHandle;
