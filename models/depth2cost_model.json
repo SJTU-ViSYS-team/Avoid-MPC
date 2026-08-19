@@ -1,5 +1,5 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run55/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost/run57/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "depth_preprocessing": {
@@ -29,11 +29,11 @@
       64
     ]
   },
-  "exported_at": "2026-08-18T09:39:05.593632+00:00",
+  "exported_at": "2026-08-19T05:36:02.448342+00:00",
   "files": {
-    "depth2cost_adjustment_mlp.onnx": "b156b04563401420761190d49dacc3762ba7b7d6f62f4bcdd791c1bce80bf5e0",
-    "depth2cost_cnn.onnx": "570d20b430c1e23a4f23142eae8137067289bac3f30772b2f86f0a2920f2aef5",
-    "depth2cost_mlp.onnx": "fb9466d93967a355c57741414116ffdf7412e9f142f8ed785c25f64cac6f6453"
+    "depth2cost_adjustment_mlp.onnx": "4ebfa2c88b6dbd10e9c5b90bd6a32924eda96d8473486a9846a9ff40fc97ffcd",
+    "depth2cost_cnn.onnx": "7e664dd7717d511c5bd0a33bb136502bc6cf1d4f064b00cca7dd4f330d79237f",
+    "depth2cost_mlp.onnx": "52a7bde5b252035c7f9b24576e2fec02cf3f88ff873964c9196ff208cca9896b"
   },
   "waypoint_adjustment": {
     "apply_only_to_inflated_obstacle_collisions": true,

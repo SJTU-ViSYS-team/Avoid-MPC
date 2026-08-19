@@ -2,7 +2,7 @@ avoid_mpc:
   ros__parameters:
     mpc_T: 1.0
     mpc_dt: 0.033
-    mpc_max_iter: 1
+    mpc_max_iter: 2
     use_drag_coefficient: 0
 
     goal_p_x: 50.0
@@ -27,12 +27,12 @@ avoid_mpc:
     path_a_y: 1.0
     path_a_z: 1.0
 
-    u_a_x: 0.3
-    u_a_y: 0.3
+    u_a_x: 0.5
+    u_a_y: 0.5
     u_a_z: 0.5
     u_yaw_dot: 1.0
 
-    collide_lambda: 40.0
+    collide_lambda: 80.0
 
     tau_a_x: 8.0
     tau_a_y: 8.0
@@ -45,7 +45,7 @@ avoid_mpc:
     gain_yaw_dot: 1.0
 
     speed: 6.0
-    drone_radius: 0.5
+    drone_radius: 1.0
 
     a_min_z: 5.0
     a_max_z: 15.0
