@@ -1,5 +1,5 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/local_sdf_direction/run1/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/local_sdf_direction/run17/model_final.pth",
   "coefficient_order": [
     "s_a2x",
     "s_a1x",
@@ -7,6 +7,9 @@
     "s_a1y",
     "s_a2z",
     "s_a1z",
+    "s_axy",
+    "s_axz",
+    "s_ayz",
     "s_b",
     "dx_a2x",
     "dx_a1x",
@@ -14,6 +17,9 @@
     "dx_a1y",
     "dx_a2z",
     "dx_a1z",
+    "dx_axy",
+    "dx_axz",
+    "dx_ayz",
     "dx_b",
     "dy_a2x",
     "dy_a1x",
@@ -21,6 +27,9 @@
     "dy_a1y",
     "dy_a2z",
     "dy_a1z",
+    "dy_axy",
+    "dy_axz",
+    "dy_ayz",
     "dy_b",
     "dz_a2x",
     "dz_a1x",
@@ -28,6 +37,9 @@
     "dz_a1y",
     "dz_a2z",
     "dz_a1z",
+    "dz_axy",
+    "dz_axz",
+    "dz_ayz",
     "dz_b"
   ],
   "coordinate_frame": "yaw_only_horizon",
@@ -59,7 +71,7 @@
     ]
   },
   "direction_definition": "normalized_top_k_weighted_direction_to_obstacle_surfaces",
-  "exported_at": "2026-08-19T07:37:08.974753+00:00",
+  "exported_at": "2026-08-24T11:04:07.790673+00:00",
   "fields": [
     "s",
     "dx",
@@ -67,9 +79,9 @@
     "dz"
   ],
   "files": {
-    "depth2sdf_adjustment_mlp.onnx": "1b27a778c59dd0a28221fe5895b26910ecb5dad033e25cc1e6a16524081cdbd6",
-    "depth2sdf_cnn.onnx": "2c2b7d2ac2ee7a62a9dc83b1025bb5ab76958c1ea4c575db171ca8f5f5c4a236",
-    "depth2sdf_mlp.onnx": "8679e5a885313ccd94e0f0eaacffb7123c23663f0b248bc7870dbc038143450c"
+    "depth2sdf_adjustment_mlp.onnx": "d4c251fc9bce27c3c74d3046ad0b403394b0c4d98cfac433354eecfb9b25a379",
+    "depth2sdf_cnn.onnx": "9a9c235fea7ee1fb5a6d62c1fe50bb1bc011ac1cc741c3293f4ab4808f4a6e2a",
+    "depth2sdf_mlp.onnx": "a49f1a449f88e11396908cbb1a3d00fcb2fd9f8655ab27a8a285cff98d442cc2"
   },
   "local_polynomial_origin": "queried_waypoint",
   "model_type": "local_clearance_sdf_and_nearest_obstacle_direction",
@@ -80,6 +92,9 @@
     "a1y",
     "a2z",
     "a1z",
+    "axy",
+    "axz",
+    "ayz",
     "b"
   ],
   "sdf_aggregation": {
@@ -90,10 +105,10 @@
   "sdf_definition": "normalized_soft_min_of_top_k_clearances",
   "sdf_sign": "positive_free_negative_collision",
   "waypoint_adjustment": {
-    "output_dim": 3,
-    "output_frame": "yaw_only_horizon",
-    "output_name": "waypoint_delta",
-    "target_geometry": "first_ray_hit_on_inflated_obstacle"
+    "deployment_stage": true,
+    "exported_onnx": true,
+    "notes": "Training optimizes the adjustment head independently from the SDF coefficient head. Coefficients are supervised at the original queried waypoint; deployment/test may first adjust the reference and then query coefficients at the adjusted waypoint.",
+    "trained_by_default": true
   },
   "waypoint_inputs": [
     "wp_horizon_x",

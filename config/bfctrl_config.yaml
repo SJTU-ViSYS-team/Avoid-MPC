@@ -4,7 +4,7 @@ bfctrl:
     gra: 9.81
     pose_solver: 1
     ctrl_freq_max: 30.0
-    use_bodyrate_ctrl: false
+    use_bodyrate_ctrl: true
     max_manual_vel: 5.0
     max_manual_vel_z: 1.0
     max_angle: 30.0

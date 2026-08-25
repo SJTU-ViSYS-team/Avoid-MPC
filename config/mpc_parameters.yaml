@@ -25,11 +25,11 @@ avoid_mpc:
     path_a_y: 1.0
     path_a_z: 1.0
 
-    u_a_x: 0.5
-    u_a_y: 0.5
-    u_a_z: 0.5
+    u_a_x: 0.3
+    u_a_y: 0.3
+    u_a_z: 1.5
 
-    obstacle_velocity_lambda: 3.0
+    obstacle_velocity_lambda: 0.3
 
     tau_a_x: 8.0
     tau_a_y: 8.0
@@ -39,11 +39,11 @@ avoid_mpc:
     gain_a_y: 0.999999
     gain_a_z: 0.999999
 
-    speed: 6.0
-    drone_radius: 0.3
+    speed: 4.0
+    drone_radius: 0.0
 
-    a_min_z: 5.0
-    a_max_z: 15.0
+    a_min_z: 6.0
+    a_max_z: 14.0
     a_max_xy: 10.0
 
     height: 1.5
@@ -79,3 +79,5 @@ avoid_mpc:
     depth_cost_adjustment_mlp_onnx: ""
     depth_cost_fov_x_half_tan: 1.0
     enable_waypoint_adjustment: true
+    # Two threads gives lower latency without monopolizing the ROS executor.
+    depth_cost_intra_op_threads: 2

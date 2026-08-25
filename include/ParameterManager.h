@@ -51,6 +51,7 @@ public:
         std::string depthCostAdjustmentMlpPath;
         double depthCostFovXHalfTan;
         bool enableWaypointAdjustment;
+        int depthCostIntraOpThreads;
     };
     struct TaskParam {
         std::string task;

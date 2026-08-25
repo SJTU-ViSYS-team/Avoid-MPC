@@ -17,6 +17,9 @@ POLYNOMIAL_COEFF_NAMES = (
     "a1y",
     "a2z",
     "a1z",
+    "axy",
+    "axz",
+    "ayz",
     "b",
 )
 FIELD_NAMES = ("s", "dx", "dy", "dz")
@@ -142,9 +145,6 @@ class high_lvl_mpc:
             predicted_sdf, obstacle_direction = self.eval_local_fields(
                 dp, coeff
             )
-            obstacle_direction = obstacle_direction / ca.sqrt(
-                ca.sumsqr(obstacle_direction) + 1e-6
-            )
             toward_obstacle_speed = ca.fmax(
                 0, ca.dot(X[3:6, k + 1], obstacle_direction)
             )
@@ -183,7 +183,18 @@ class high_lvl_mpc:
 
     def eval_local_fields(self, dp, coeff):
         dx, dy, dz = dp[0], dp[1], dp[2]
-        basis = [dx * dx, dx, dy * dy, dy, dz * dz, dz, 1]
+        basis = [
+            dx * dx,
+            dx,
+            dy * dy,
+            dy,
+            dz * dz,
+            dz,
+            dx * dy,
+            dx * dz,
+            dy * dz,
+            1,
+        ]
         fields = [
             sum(
                 coeff[field_index * SDF_COEFF_DIM + coefficient_index]

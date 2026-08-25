@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -13,10 +14,12 @@
 
 namespace {
 constexpr size_t kWaypointDim = 7;
-constexpr size_t kCoeffDim = 28;
+constexpr size_t kCoeffDim = 40;
 constexpr size_t kAdjustmentDim = 3;
+constexpr size_t kSceneFeatureDim = 256;
 constexpr int kRawDepthWidth = 640;
 constexpr int kRawDepthHeight = 480;
+constexpr size_t kRawDepthCount = kRawDepthWidth * kRawDepthHeight;
 } // namespace
 
 struct DepthCostInference::Impl {
@@ -26,9 +29,20 @@ struct DepthCostInference::Impl {
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "depth_cost_inference"};
     Ort::SessionOptions sessionOptions;
+    Ort::MemoryInfo memoryInfo =
+        Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::unique_ptr<Ort::Session> cnnSession;
     std::unique_ptr<Ort::Session> mlpSession;
     std::unique_ptr<Ort::Session> adjustmentMlpSession;
+
+    // These buffers retain their capacity between frames. The depth callback and
+    // MPC callback use disjoint buffers and sessions, so they can still run in
+    // parallel in the ROS multi-threaded executor.
+    std::vector<float> rawDepth;
+    std::vector<float> repeatedFeatures;
+    std::vector<float> waypointInput;
+    std::vector<float> adjustmentOutput;
+    std::vector<float> coefficientOutput;
 };
 
 DepthCostInference::DepthCostInference() : mImpl(new Impl()) {
@@ -42,7 +56,8 @@ bool DepthCostInference::Initialize(const std::string &cnnPath,
                                     const std::string &mlpPath,
                                     const std::string &adjustmentMlpPath,
                                     double fovXHalfTan,
-                                    bool enableWaypointAdjustment) {
+                                    bool enableWaypointAdjustment,
+                                    int intraOpThreads) {
     mImpl->ready = false;
     mImpl->fovXHalfTan = fovXHalfTan;
     mImpl->enableWaypointAdjustment = enableWaypointAdjustment;
@@ -63,24 +78,30 @@ bool DepthCostInference::Initialize(const std::string &cnnPath,
         return false;
     }
     if (enableWaypointAdjustment && !std::ifstream(adjustmentMlpPath).good()) {
-        std::cerr << "[DepthCostInference] adjustment MLP ONNX not found: "
+        std::cerr << "[DepthCostInference] waypoint adjustment requested but "
+                     "adjustment MLP ONNX is missing; continuing without "
+                     "deployment-time reference adjustment: "
                   << adjustmentMlpPath << std::endl;
-        return false;
+        mImpl->enableWaypointAdjustment = false;
     }
 
     try {
-        mImpl->sessionOptions.SetIntraOpNumThreads(1);
+        mImpl->sessionOptions.SetIntraOpNumThreads(
+            std::max(1, intraOpThreads));
+        mImpl->sessionOptions.SetInterOpNumThreads(1);
+        mImpl->sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
         mImpl->sessionOptions.SetGraphOptimizationLevel(
-            GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+            GraphOptimizationLevel::ORT_ENABLE_ALL);
         mImpl->cnnSession.reset(
             new Ort::Session(mImpl->env, cnnPath.c_str(), mImpl->sessionOptions));
         mImpl->mlpSession.reset(
             new Ort::Session(mImpl->env, mlpPath.c_str(), mImpl->sessionOptions));
-        if (enableWaypointAdjustment) {
+        if (mImpl->enableWaypointAdjustment) {
             mImpl->adjustmentMlpSession.reset(new Ort::Session(
                 mImpl->env, adjustmentMlpPath.c_str(),
                 mImpl->sessionOptions));
         }
+        mImpl->rawDepth.resize(kRawDepthCount);
         mImpl->ready = true;
     } catch (const Ort::Exception &e) {
         std::cerr << "[DepthCostInference] ONNX Runtime init failed: " << e.what()
@@ -93,22 +114,6 @@ bool DepthCostInference::Initialize(const std::string &cnnPath,
 bool DepthCostInference::IsReady() const {
     return mImpl->ready;
 }
-
-namespace {
-float DepthAtMeters(const cv::Mat &depthImage, int row, int col) {
-    if (depthImage.type() == CV_16UC1) {
-        return static_cast<float>(depthImage.at<uint16_t>(row, col)) * 0.001f;
-    }
-    else if (depthImage.type() == CV_32FC1) {
-        return depthImage.at<float>(row, col);
-    }
-    else {
-        std::cerr << "[DepthCostInference] Unsupported depth image type: "
-                  << depthImage.type() << std::endl;
-        return 0.0f;
-    }
-}
-} // namespace
 
 bool DepthCostInference::ExtractSceneFeature(
     const cv::Mat &depthImage, std::vector<float> &sceneFeatures) {
@@ -129,32 +134,38 @@ bool DepthCostInference::ExtractSceneFeature(
         return false;
     }
 
-    std::vector<float> rawDepth(kRawDepthHeight * kRawDepthWidth);
-    for (int r = 0; r < kRawDepthHeight; ++r) {
-        for (int c = 0; c < kRawDepthWidth; ++c) {
-            rawDepth[r * kRawDepthWidth + c] =
-                DepthAtMeters(depthImage, r, c);
+    if (depthImage.type() == CV_16UC1) {
+        cv::Mat depthMeters(kRawDepthHeight, kRawDepthWidth, CV_32FC1,
+                            mImpl->rawDepth.data());
+        depthImage.convertTo(depthMeters, CV_32FC1, 0.001);
+    } else if (depthImage.isContinuous()) {
+        std::memcpy(mImpl->rawDepth.data(), depthImage.ptr<float>(),
+                    kRawDepthCount * sizeof(float));
+    } else {
+        for (int r = 0; r < kRawDepthHeight; ++r) {
+            std::memcpy(mImpl->rawDepth.data() + r * kRawDepthWidth,
+                        depthImage.ptr<float>(r),
+                        kRawDepthWidth * sizeof(float));
         }
     }
 
-    Ort::MemoryInfo memoryInfo =
-        Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::array<int64_t, 4> depthShape = {1, 1, kRawDepthHeight,
                                          kRawDepthWidth};
     Ort::Value depthTensor = Ort::Value::CreateTensor<float>(
-        memoryInfo, rawDepth.data(), rawDepth.size(), depthShape.data(),
-        depthShape.size());
+        mImpl->memoryInfo, mImpl->rawDepth.data(), mImpl->rawDepth.size(),
+        depthShape.data(), depthShape.size());
 
     try {
         const char *cnnInputNames[] = {"raw_depth"};
         const char *cnnOutputNames[] = {"scene_feature"};
-        auto cnnOutputs = mImpl->cnnSession->Run(
+        sceneFeatures.resize(kSceneFeatureDim);
+        std::array<int64_t, 2> featureShape = {1, kSceneFeatureDim};
+        Ort::Value featureTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, sceneFeatures.data(), sceneFeatures.size(),
+            featureShape.data(), featureShape.size());
+        mImpl->cnnSession->Run(
             Ort::RunOptions{nullptr}, cnnInputNames, &depthTensor, 1,
-            cnnOutputNames, 1);
-        float *featurePtr = cnnOutputs[0].GetTensorMutableData<float>();
-        const auto featureInfo = cnnOutputs[0].GetTensorTypeAndShapeInfo();
-        const size_t featureCount = featureInfo.GetElementCount();
-        sceneFeatures.assign(featurePtr, featurePtr + featureCount);
+            cnnOutputNames, &featureTensor, 1);
     } catch (const Ort::Exception &e) {
         std::cerr << "[DepthCostInference] ONNX Runtime CNN failed: " << e.what()
                   << std::endl;
@@ -176,9 +187,6 @@ bool DepthCostInference::QueryWithFeature(
         return false;
     }
 
-    Ort::MemoryInfo memoryInfo =
-        Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-
     try {
         const size_t featureCount = sceneFeatures.size();
         const Eigen::Matrix3d Rwb = Twb.block<3, 3>(0, 0);
@@ -196,7 +204,7 @@ bool DepthCostInference::QueryWithFeature(
         auto buildWaypointInput = [&](
             const std::vector<std::vector<double>> &path,
             std::vector<float> &waypointInput) -> bool {
-            waypointInput.assign(path.size() * kWaypointDim, 0.0f);
+            waypointInput.resize(path.size() * kWaypointDim);
             for (size_t k = 0; k < path.size(); ++k) {
                 if (path[k].size() < 3) {
                     std::cerr << "[DepthCostInference] waypoint " << k
@@ -225,10 +233,10 @@ bool DepthCostInference::QueryWithFeature(
             return true;
         };
 
-        std::vector<float> repeatedFeatures(refPath.size() * featureCount);
+        mImpl->repeatedFeatures.resize(refPath.size() * featureCount);
         for (size_t k = 0; k < refPath.size(); ++k) {
             std::copy(sceneFeatures.begin(), sceneFeatures.end(),
-                      repeatedFeatures.begin() + k * featureCount);
+                      mImpl->repeatedFeatures.begin() + k * featureCount);
         }
 
         std::array<int64_t, 2> featureShape = {
@@ -240,49 +248,52 @@ bool DepthCostInference::QueryWithFeature(
         const char *mlpInputNames[] = {"scene_feature", "waypoint"};
         adjustedRefPath = refPath;
 
-        std::vector<float> waypointInput;
         if (mImpl->enableWaypointAdjustment) {
-            if (!buildWaypointInput(refPath, waypointInput)) {
-                return false;
-            }
+            try {
+                if (!buildWaypointInput(refPath, mImpl->waypointInput)) {
+                    return false;
+                }
 
-            Ort::Value adjustmentFeatureTensor =
-                Ort::Value::CreateTensor<float>(
-                    memoryInfo, repeatedFeatures.data(),
-                    repeatedFeatures.size(), featureShape.data(),
-                    featureShape.size());
-            Ort::Value adjustmentWaypointTensor =
-                Ort::Value::CreateTensor<float>(
-                    memoryInfo, waypointInput.data(), waypointInput.size(),
-                    waypointShape.data(), waypointShape.size());
-            Ort::Value adjustmentInputs[] = {
-                std::move(adjustmentFeatureTensor),
-                std::move(adjustmentWaypointTensor)};
-            const char *adjustmentOutputNames[] = {"waypoint_delta"};
-            auto adjustmentOutputs = mImpl->adjustmentMlpSession->Run(
-                Ort::RunOptions{nullptr}, mlpInputNames, adjustmentInputs, 2,
-                adjustmentOutputNames, 1);
-            float *adjustmentPtr =
-                adjustmentOutputs[0].GetTensorMutableData<float>();
-            const size_t adjustmentCount = adjustmentOutputs[0]
-                                               .GetTensorTypeAndShapeInfo()
-                                               .GetElementCount();
-            const size_t expectedAdjustmentCount =
-                refPath.size() * kAdjustmentDim;
-            if (adjustmentCount != expectedAdjustmentCount) {
-                std::cerr
-                    << "[DepthCostInference] unexpected waypoint adjustment "
-                       "count: "
-                    << adjustmentCount << ", expected "
-                    << expectedAdjustmentCount << std::endl;
+                Ort::Value adjustmentFeatureTensor =
+                    Ort::Value::CreateTensor<float>(
+                        mImpl->memoryInfo, mImpl->repeatedFeatures.data(),
+                        mImpl->repeatedFeatures.size(), featureShape.data(),
+                        featureShape.size());
+                Ort::Value adjustmentWaypointTensor =
+                    Ort::Value::CreateTensor<float>(
+                        mImpl->memoryInfo, mImpl->waypointInput.data(),
+                        mImpl->waypointInput.size(), waypointShape.data(),
+                        waypointShape.size());
+                Ort::Value adjustmentInputs[] = {
+                    std::move(adjustmentFeatureTensor),
+                    std::move(adjustmentWaypointTensor)};
+                const char *adjustmentOutputNames[] = {"waypoint_delta"};
+                const size_t expectedAdjustmentCount =
+                    refPath.size() * kAdjustmentDim;
+                mImpl->adjustmentOutput.resize(expectedAdjustmentCount);
+                std::array<int64_t, 2> adjustmentShape = {
+                    static_cast<int64_t>(refPath.size()),
+                    static_cast<int64_t>(kAdjustmentDim)};
+                Ort::Value adjustmentOutputTensor =
+                    Ort::Value::CreateTensor<float>(
+                        mImpl->memoryInfo, mImpl->adjustmentOutput.data(),
+                        mImpl->adjustmentOutput.size(), adjustmentShape.data(),
+                        adjustmentShape.size());
+                mImpl->adjustmentMlpSession->Run(
+                    Ort::RunOptions{nullptr}, mlpInputNames, adjustmentInputs, 2,
+                    adjustmentOutputNames, &adjustmentOutputTensor, 1);
+            } catch (const Ort::Exception &e) {
+                std::cerr << "[DepthCostInference] ONNX Runtime waypoint "
+                             "adjustment MLP failed: "
+                          << e.what() << std::endl;
                 return false;
             }
 
             for (size_t k = 0; k < adjustedRefPath.size(); ++k) {
                 const Eigen::Vector3d deltaHorizon(
-                    adjustmentPtr[k * kAdjustmentDim + 0],
-                    adjustmentPtr[k * kAdjustmentDim + 1],
-                    adjustmentPtr[k * kAdjustmentDim + 2]);
+                    mImpl->adjustmentOutput[k * kAdjustmentDim + 0],
+                    mImpl->adjustmentOutput[k * kAdjustmentDim + 1],
+                    mImpl->adjustmentOutput[k * kAdjustmentDim + 2]);
                 if (!deltaHorizon.allFinite()) {
                     std::cerr << "[DepthCostInference] non-finite waypoint "
                                  "adjustment at index "
@@ -297,36 +308,46 @@ bool DepthCostInference::QueryWithFeature(
             }
         }
 
-        if (!buildWaypointInput(adjustedRefPath, waypointInput)) {
+        if (!buildWaypointInput(adjustedRefPath, mImpl->waypointInput)) {
             return false;
         }
         Ort::Value fieldFeatureTensor = Ort::Value::CreateTensor<float>(
-            memoryInfo, repeatedFeatures.data(), repeatedFeatures.size(),
-            featureShape.data(), featureShape.size());
+            mImpl->memoryInfo, mImpl->repeatedFeatures.data(),
+            mImpl->repeatedFeatures.size(), featureShape.data(),
+            featureShape.size());
         Ort::Value fieldWaypointTensor = Ort::Value::CreateTensor<float>(
-            memoryInfo, waypointInput.data(), waypointInput.size(),
-            waypointShape.data(), waypointShape.size());
+            mImpl->memoryInfo, mImpl->waypointInput.data(),
+            mImpl->waypointInput.size(), waypointShape.data(),
+            waypointShape.size());
         Ort::Value mlpInputs[] = {std::move(fieldFeatureTensor),
                                   std::move(fieldWaypointTensor)};
         const char *mlpOutputNames[] = {"field_coeff"};
-        auto mlpOutputs = mImpl->mlpSession->Run(
-            Ort::RunOptions{nullptr}, mlpInputNames, mlpInputs, 2,
-            mlpOutputNames, 1);
-        float *coeffPtr = mlpOutputs[0].GetTensorMutableData<float>();
-        const size_t coeffCount =
-            mlpOutputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
-        if (coeffCount != coefficients.size()) {
-            std::cerr << "[DepthCostInference] unexpected coefficient count: "
-                      << coeffCount << ", expected " << coefficients.size()
-                      << std::endl;
+        mImpl->coefficientOutput.resize(coefficients.size());
+        std::array<int64_t, 2> coefficientShape = {
+            static_cast<int64_t>(refPath.size()),
+            static_cast<int64_t>(kCoeffDim)};
+        Ort::Value coefficientOutputTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->coefficientOutput.data(),
+            mImpl->coefficientOutput.size(), coefficientShape.data(),
+            coefficientShape.size());
+        try {
+            mImpl->mlpSession->Run(
+                Ort::RunOptions{nullptr}, mlpInputNames, mlpInputs, 2,
+                mlpOutputNames, &coefficientOutputTensor, 1);
+        } catch (const Ort::Exception &e) {
+            std::cerr << "[DepthCostInference] ONNX Runtime SDF field MLP "
+                         "failed; expected output field_coeff shape ["
+                      << refPath.size() << ", " << kCoeffDim
+                      << "]. Error: " << e.what() << std::endl;
             return false;
         }
         for (size_t i = 0; i < coefficients.size(); ++i) {
-            coefficients[i] = static_cast<double>(coeffPtr[i]);
+            coefficients[i] =
+                static_cast<double>(mImpl->coefficientOutput[i]);
         }
     } catch (const Ort::Exception &e) {
-        std::cerr << "[DepthCostInference] ONNX Runtime waypoint adjustment or "
-                     "SDF field MLP failed: "
+        std::cerr << "[DepthCostInference] ONNX Runtime depth SDF inference "
+                     "failed: "
                   << e.what() << std::endl;
         return false;
     }

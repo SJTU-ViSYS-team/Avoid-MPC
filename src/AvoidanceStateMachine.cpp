@@ -134,13 +134,14 @@ void AvoidanceStateMachine::SetupMPC() {
     if (!mDepthCostInference.Initialize(
             con.depthCostCnnPath, con.depthCostMlpPath,
             con.depthCostAdjustmentMlpPath,
-            con.depthCostFovXHalfTan, con.enableWaypointAdjustment)) {
+            con.depthCostFovXHalfTan, con.enableWaypointAdjustment,
+            con.depthCostIntraOpThreads)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to initialize depth2sdf ONNX models.");
         throw std::runtime_error("failed to initialize depth2sdf ONNX models");
     }
     RCLCPP_INFO(mNodeHandle->get_logger(),
-                "\033[95m[MPC]\033[0m Waypoint adjustment is %s.",
+                "\033[95m[MPC]\033[0m Learned waypoint adjustment ONNX is %s.",
                 con.enableWaypointAdjustment ? "enabled" : "disabled");
 }
 void AvoidanceStateMachine::SetupROS() {
@@ -235,15 +236,16 @@ void AvoidanceStateMachine::IMUCallback(
 }
 void AvoidanceStateMachine::DepthCallback(
     const sensor_msgs::msg::Image::ConstSharedPtr msg) {
-    cv::Mat depthImage;
+    cv_bridge::CvImageConstPtr cvImage;
     try {
-        depthImage = cv_bridge::toCvCopy(msg)->image.clone();
+        cvImage = cv_bridge::toCvShare(msg);
     } catch (const cv_bridge::Exception &e) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to convert depth image: %s",
                      e.what());
         return;
     }
+    const cv::Mat &depthImage = cvImage->image;
 
     Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
     {
@@ -334,7 +336,7 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
             Param::GetConParam().droneRadius, adjustedRefPath,
             coefficients)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Waypoint adjustment or depth SDF MLP inference failed.");
+                     "\033[95m[MPC]\033[0m Depth SDF MLP inference failed.");
         return false;
     }
     mRefPath = std::move(adjustedRefPath);
