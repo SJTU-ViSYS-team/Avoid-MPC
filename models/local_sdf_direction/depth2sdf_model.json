@@ -1,5 +1,5 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/local_sdf_direction/run17/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/local_sdf_direction/run33/model_final.pth",
   "coefficient_order": [
     "s_a2x",
     "s_a1x",
@@ -43,6 +43,7 @@
     "dz_b"
   ],
   "coordinate_frame": "yaw_only_horizon",
+  "deployment_clearance_handling": "The network does not take drone_radius/collision radius as input. Deployment/test code converts geometry SDF coefficients to clearance SDF by subtracting the current clearance radius from s_b.",
   "depth_preprocessing": {
     "clamp": [
       0.3,
@@ -70,8 +71,8 @@
       64
     ]
   },
-  "direction_definition": "normalized_top_k_weighted_direction_to_obstacle_surfaces",
-  "exported_at": "2026-08-24T11:04:07.790673+00:00",
+  "direction_definition": "normalized_direction_to_nearest_obstacle_surface",
+  "exported_at": "2026-08-26T04:04:59.719931+00:00",
   "fields": [
     "s",
     "dx",
@@ -79,9 +80,9 @@
     "dz"
   ],
   "files": {
-    "depth2sdf_adjustment_mlp.onnx": "d4c251fc9bce27c3c74d3046ad0b403394b0c4d98cfac433354eecfb9b25a379",
-    "depth2sdf_cnn.onnx": "9a9c235fea7ee1fb5a6d62c1fe50bb1bc011ac1cc741c3293f4ab4808f4a6e2a",
-    "depth2sdf_mlp.onnx": "a49f1a449f88e11396908cbb1a3d00fcb2fd9f8655ab27a8a285cff98d442cc2"
+    "depth2sdf_adjustment_mlp.onnx": "dead48fa3671ef7d85fd12f0b8e158801417e8e2b2a09a00d1aebe4bf9575d5c",
+    "depth2sdf_cnn.onnx": "1274b794bddd91e4d9e57ebe7c9ebf09577151bb38961fcd5bb6eeb76f809b6d",
+    "depth2sdf_mlp.onnx": "b7d7d39bf297a1627358ff3af91163080f5313a6b694507cdaaee026de491322"
   },
   "local_polynomial_origin": "queried_waypoint",
   "model_type": "local_clearance_sdf_and_nearest_obstacle_direction",
@@ -98,11 +99,10 @@
     "b"
   ],
   "sdf_aggregation": {
-    "temperature_source": "training configuration",
-    "top_k": 5,
-    "weights": "softmax(-clearance / temperature)"
+    "selection": "minimum_geometry_signed_distance",
+    "top_k": 1
   },
-  "sdf_definition": "normalized_soft_min_of_top_k_clearances",
+  "sdf_definition": "nearest_obstacle_geometry_signed_distance",
   "sdf_sign": "positive_free_negative_collision",
   "waypoint_adjustment": {
     "deployment_stage": true,
@@ -116,7 +116,6 @@
     "wp_horizon_z",
     "body_z_axis_x",
     "body_z_axis_y",
-    "body_z_axis_z",
-    "collision_query_radius"
+    "body_z_axis_z"
   ]
 }
