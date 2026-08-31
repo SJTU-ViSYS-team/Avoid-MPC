@@ -105,6 +105,31 @@ std::size_t DepthFov::FindNearestContaining(
     return frameTwbs.size();
 }
 
+std::size_t DepthFov::FindNearest(
+    const std::vector<Eigen::Matrix4d> &frameTwbs,
+    const Eigen::Vector3d &worldPoint) const {
+    if (!worldPoint.allFinite()) {
+        return frameTwbs.size();
+    }
+
+    std::size_t nearestIndex = frameTwbs.size();
+    double nearestSquaredDistance = 0.0;
+    for (std::size_t i = 0; i < frameTwbs.size(); ++i) {
+        const double squaredDistance =
+            (CameraPosition(frameTwbs[i]) - worldPoint).squaredNorm();
+        if (!std::isfinite(squaredDistance)) {
+            continue;
+        }
+        if (nearestIndex == frameTwbs.size() ||
+            squaredDistance < nearestSquaredDistance ||
+            (squaredDistance == nearestSquaredDistance && i > nearestIndex)) {
+            nearestIndex = i;
+            nearestSquaredDistance = squaredDistance;
+        }
+    }
+    return nearestIndex;
+}
+
 Eigen::Vector3d DepthFov::CameraPosition(const Eigen::Matrix4d &Twb) const {
     return (Twb * mTbc).block<3, 1>(0, 3);
 }

@@ -5,7 +5,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
-DEFAULT_STABLE_MODEL_DIR = "/home/zlz/depth2cost/exps/local_sdf_direction/run24/"
+DEFAULT_STABLE_MODEL_DIR = "/home/zlz/depth2cost/exps/collision_cost2/run6/"
 
 
 def generate_launch_description():
@@ -15,16 +15,19 @@ def generate_launch_description():
     )
     stable_model_dir = LaunchConfiguration("stable_model_dir")
     stable_cnn = PathJoinSubstitution(
-        [stable_model_dir, "depth2sdf_cnn.onnx"]
+        [stable_model_dir, "depth2cost_cnn.onnx"]
     )
     stable_mlp = PathJoinSubstitution(
-        [stable_model_dir, "depth2sdf_mlp.onnx"]
+        [stable_model_dir, "depth2cost_mlp.onnx"]
+    )
+    stable_adjustment_cnn = PathJoinSubstitution(
+        [stable_model_dir, "depth2cost_adjustment_cnn.onnx"]
     )
     stable_adjustment_mlp = PathJoinSubstitution(
-        [stable_model_dir, "depth2sdf_adjustment_mlp.onnx"]
+        [stable_model_dir, "depth2cost_adjustment_mlp.onnx"]
     )
     default_mpc_so = PathJoinSubstitution(
-        [avoid_share, "so", "mpc_obstacle_v2.so"]
+        [avoid_share, "so", "mpc_collision_cost_v1.so"]
     )
 
     return LaunchDescription(
@@ -39,7 +42,9 @@ def generate_launch_description():
                     "mpc_so": LaunchConfiguration("mpc_so"),
                     "depth_cost_cnn_onnx": stable_cnn,
                     "depth_cost_mlp_onnx": stable_mlp,
+                    "depth_cost_adjustment_cnn_onnx": stable_adjustment_cnn,
                     "depth_cost_adjustment_mlp_onnx": stable_adjustment_mlp,
+                    "depth_cost_temporal_onnx": "",
                 }.items(),
             ),
         ]

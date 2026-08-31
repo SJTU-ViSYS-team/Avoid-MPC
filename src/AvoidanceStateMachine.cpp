@@ -12,17 +12,16 @@
 
 namespace {
 constexpr std::size_t kMpcStateDim = 9;
-constexpr double kSdfSafetyThreshold = 0.0;
+constexpr std::size_t kCollisionCostCoeffDim = 22;
 }
 
 AvoidanceStateMachine::AvoidanceStateMachine(
     const rclcpp::Node::SharedPtr &nodeHandle)
     : mNodeHandle(nodeHandle), mbIsReceiveOdom(false), mTakeoffLandTime(0.0),
       mTakeoffLandZ(0.0), mStatueQuad(0), mStateProcess(INIT),
-      mCogFilter(10, 0.8), mParamTauFitEnable(false),
+      mDepthMaxFrames(8), mCogFilter(10, 0.8), mParamTauFitEnable(false),
       mLastTauStatusTime(-1.0), mLastTauLogTime(-1.0),
       mLastTauReady{{false, false, false}}, mVecStateQuad(kMpcStateDim),
-      mbHasLatestDepthFeature(false),
       mTimePos(0.0), mQuat(Eigen::Quaterniond::Identity()),
       mPos(Eigen::Vector3d::Zero()), mVel(Eigen::Vector3d::Zero()),
       mAcc(Eigen::Vector3d::Zero()) {
@@ -97,7 +96,6 @@ void AvoidanceStateMachine::SetupMPC() {
     mHighLvlMpc.SetDroneAccelLimits(
         Param::GetConParam().aMinZ, Param::GetConParam().aMaxZ,
         Param::GetConParam().aMaxXy);
-    mHighLvlMpc.SetDroneRadius(Param::GetConParam().droneRadius);
     mSpeed = Param::GetConParam().speed;
     mParamMPCMaxIter = Param::GetConParam().maxIter;
     mHeight = Param::GetTaskParam().height;
@@ -111,6 +109,13 @@ void AvoidanceStateMachine::SetupMPC() {
     }
     mParamSlowDownKp = Param::GetConParam().slowDownKp;
     mParamSlowDownKd = Param::GetConParam().slowDownKd;
+
+    mDepthMaxFrames = static_cast<std::size_t>(
+        std::max(1, con.depthCostMaxKeyframes));
+    RCLCPP_INFO(
+        mNodeHandle->get_logger(),
+        "\033[95m[MPC]\033[0m Depth temporal frame window: max %zu.",
+        mDepthMaxFrames);
 
     mAppliedTaus = con.taus;
     OnlineTauEstimator::Config tauConfig;
@@ -133,16 +138,22 @@ void AvoidanceStateMachine::SetupMPC() {
 
     if (!mDepthCostInference.Initialize(
             con.depthCostCnnPath, con.depthCostMlpPath,
+            con.depthCostAdjustmentCnnPath,
             con.depthCostAdjustmentMlpPath,
-            con.depthCostFovXHalfTan, con.enableWaypointAdjustment,
+            con.depthCostTemporalPath,
+            con.depthCostFovXHalfTan, con.depthCostSpeedMtp,
+            con.collisionRq, con.enableWaypointAdjustment,
             con.depthCostIntraOpThreads)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Failed to initialize depth2sdf ONNX models.");
-        throw std::runtime_error("failed to initialize depth2sdf ONNX models");
+                     "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
+        throw std::runtime_error("failed to initialize depth2cost ONNX models");
     }
     RCLCPP_INFO(mNodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Learned waypoint adjustment ONNX is %s.",
                 con.enableWaypointAdjustment ? "enabled" : "disabled");
+    RCLCPP_INFO(mNodeHandle->get_logger(),
+                "\033[95m[MPC]\033[0m Frame temporal encoder ONNX is %s.",
+                con.depthCostTemporalPath.empty() ? "disabled" : "enabled");
 }
 void AvoidanceStateMachine::SetupROS() {
     using std::placeholders::_1;
@@ -248,14 +259,18 @@ void AvoidanceStateMachine::DepthCallback(
     const cv::Mat &depthImage = cvImage->image;
 
     Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+    Eigen::Vector3d velocity = Eigen::Vector3d::Zero();
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
         Twb.block<3, 1>(0, 3) = mPos;
+        velocity = mVel;
     }
 
-    std::vector<float> sceneFeatures;
-    if (!mDepthCostInference.ExtractSceneFeature(depthImage, sceneFeatures)) {
+    std::vector<float> costSceneFeatures;
+    std::vector<float> adjustmentSceneFeatures;
+    if (!mDepthCostInference.ExtractSceneFeatures(
+            depthImage, costSceneFeatures, adjustmentSceneFeatures)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Depth CNN inference failed.");
         return;
@@ -263,10 +278,52 @@ void AvoidanceStateMachine::DepthCallback(
 
     {
         std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
-        mLatestDepthFeature.sceneFeatures = std::move(sceneFeatures);
-        mLatestDepthFeature.Twb = Twb;
-        mLatestDepthFeature.stamp = msg->header.stamp;
-        mbHasLatestDepthFeature = true;
+        std::vector<DepthFeatureFrame> proposedFrames = mDepthFrames;
+        if (proposedFrames.size() >= mDepthMaxFrames) {
+            proposedFrames.erase(proposedFrames.begin());
+        }
+        DepthFeatureFrame frame;
+        frame.rawCostSceneFeatures = std::move(costSceneFeatures);
+        frame.costSceneFeatures = frame.rawCostSceneFeatures;
+        frame.adjustmentSceneFeatures = std::move(adjustmentSceneFeatures);
+        frame.temporalContext.resize(6);
+        const Eigen::Matrix3d rotation = Twb.block<3, 3>(0, 0);
+        const Eigen::Vector3d velocityHorizon =
+            DepthCostInference::MakeHorizonRotation(Twb).transpose() * velocity;
+        frame.temporalContext[0] = static_cast<float>(rotation(0, 2));
+        frame.temporalContext[1] = static_cast<float>(rotation(1, 2));
+        frame.temporalContext[2] = static_cast<float>(rotation(2, 2));
+        frame.temporalContext[3] = static_cast<float>(velocityHorizon.x());
+        frame.temporalContext[4] = static_cast<float>(velocityHorizon.y());
+        frame.temporalContext[5] = static_cast<float>(velocityHorizon.z());
+        frame.Twb = Twb;
+        frame.stamp = msg->header.stamp;
+        proposedFrames.push_back(std::move(frame));
+        std::vector<std::vector<float>> rawCostSceneFeatures;
+        std::vector<std::vector<float>> temporalContexts;
+        rawCostSceneFeatures.reserve(proposedFrames.size());
+        temporalContexts.reserve(proposedFrames.size());
+        for (const auto &temporalFrame : proposedFrames) {
+            rawCostSceneFeatures.push_back(temporalFrame.rawCostSceneFeatures);
+            temporalContexts.push_back(temporalFrame.temporalContext);
+        }
+        std::vector<std::vector<float>> enhancedCostSceneFeatures;
+        if (!mDepthCostInference.EnhanceCostSceneFeatures(
+                rawCostSceneFeatures, temporalContexts,
+                enhancedCostSceneFeatures) ||
+            enhancedCostSceneFeatures.size() != proposedFrames.size()) {
+            RCLCPP_ERROR(mNodeHandle->get_logger(),
+                         "\033[95m[MPC]\033[0m Depth temporal feature inference failed.");
+            return;
+        }
+        for (std::size_t i = 0; i < proposedFrames.size(); ++i) {
+            proposedFrames[i].costSceneFeatures =
+                std::move(enhancedCostSceneFeatures[i]);
+        }
+        mDepthFrames = std::move(proposedFrames);
+        RCLCPP_DEBUG(mNodeHandle->get_logger(),
+                     "\033[95m[MPC]\033[0m Added depth temporal frame %zu/%zu.",
+                     mDepthFrames.size(), mDepthMaxFrames);
     }
 }
 void AvoidanceStateMachine::GlobalGoalCallback(
@@ -322,21 +379,31 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
     DepthFeatureFrame depthFrame;
     {
         std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
-        if (!mbHasLatestDepthFeature) {
+        if (mDepthFrames.empty()) {
             RCLCPP_WARN(mNodeHandle->get_logger(),
-                        "\033[95m[MPC]\033[0m No depth feature yet; skip MPC solve.");
+                        "\033[95m[MPC]\033[0m No depth temporal frame yet; skip MPC solve.");
             return false;
         }
-        depthFrame = mLatestDepthFeature;
+        depthFrame = mDepthFrames.back();
     }
 
     std::vector<std::vector<double>> adjustedRefPath;
     if (!mDepthCostInference.QueryWithFeature(
-            depthFrame.sceneFeatures, depthFrame.Twb, mRefPath,
-            Param::GetConParam().droneRadius, adjustedRefPath,
-            coefficients)) {
+            depthFrame.costSceneFeatures,
+            depthFrame.adjustmentSceneFeatures, depthFrame.Twb,
+            mRefPath, adjustedRefPath, coefficients)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Depth SDF MLP inference failed.");
+                     "\033[95m[MPC]\033[0m Collision-cost MLP inference failed for latest temporal frame.");
+        return false;
+    }
+    const std::size_t expectedCoefficientCount =
+        static_cast<std::size_t>(mMpcN) * kCollisionCostCoeffDim;
+    if (adjustedRefPath.size() != mRefPath.size() ||
+        coefficients.size() != expectedCoefficientCount) {
+        RCLCPP_ERROR(mNodeHandle->get_logger(),
+                     "\033[95m[MPC]\033[0m Expected %zu adjusted waypoints and %zu collision-cost coefficients, got %zu and %zu.",
+                     mRefPath.size(), expectedCoefficientCount,
+                     adjustedRefPath.size(), coefficients.size());
         return false;
     }
     mRefPath = std::move(adjustedRefPath);
@@ -437,21 +504,19 @@ void AvoidanceStateMachine::Step() {
         for (int iter = 0; iter < mParamMPCMaxIter; iter++) {
             double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
-            std::vector<double> sdfCoefficients;
-            if (!QueryDepthCostCoefficients(sdfCoefficients)) {
+            std::vector<double> collisionCostCoefficients;
+            if (!QueryDepthCostCoefficients(collisionCostCoefficients)) {
                 isSafety = false;
                 break;
             }
             std::vector<double> vecRefStates =
-                GetRefStates(sdfCoefficients);
-            const double minPredictedSdf =
+                GetRefStates(collisionCostCoefficients);
+            const double solveObjective =
                 mHighLvlMpc.Solve(vecRefStates, u, x0Array, iter == 0);
-            if (!std::isfinite(minPredictedSdf) ||
-                minPredictedSdf < kSdfSafetyThreshold) {
+            if (!std::isfinite(solveObjective)) {
                 isSafety = false;
                 RCLCPP_WARN(mNodeHandle->get_logger(),
-                            "\033[95m[MPC]\033[0m Unsafe predicted SDF: %.6f.",
-                            minPredictedSdf);
+                            "\033[95m[MPC]\033[0m Non-finite collision-cost MPC objective.");
                 break;
             }
             for (int i = 0; i < mMpcN; i++) {
@@ -461,8 +526,9 @@ void AvoidanceStateMachine::Step() {
             }
             decay = mNodeHandle->now().seconds() - start;
             RCLCPP_INFO(mNodeHandle->get_logger(),
-                        "\033[95m[MPC]\033[0m Iter %d, time %.3f s, decay %.3f s.",
-                        iter, mNodeHandle->now().seconds() - start, decay);
+                        "\033[95m[MPC]\033[0m Iter %d, objective %.3f, time %.3f s, decay %.3f s.",
+                        iter, solveObjective,
+                        mNodeHandle->now().seconds() - start, decay);
         }
         if (isSafety) {
             PubCmd(u);

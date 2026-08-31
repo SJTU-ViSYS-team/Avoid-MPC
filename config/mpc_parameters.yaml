@@ -1,6 +1,6 @@
 avoid_mpc:
   ros__parameters:
-    mpc_T: 1.0
+    mpc_T: 0.5
     mpc_dt: 0.033
     mpc_max_iter: 1
     use_drag_coefficient: 0
@@ -19,17 +19,18 @@ avoid_mpc:
     path_p_y: 10.0
     path_p_z: 50.0
     path_v_x: 0.0
-    path_v_y: 1.0
-    path_v_z: 1.0
+    path_v_y: 10.0
+    path_v_z: 10.0
     path_a_x: 0.0
     path_a_y: 1.0
     path_a_z: 1.0
 
     u_a_x: 0.3
     u_a_y: 0.3
-    u_a_z: 1.5
+    u_a_z: 0.5
 
-    obstacle_velocity_lambda: 0.3
+    # Weight of x^T Q x + B in every MPC stage.
+    collision_cost_weight: 50.0
 
     tau_a_x: 8.0
     tau_a_y: 8.0
@@ -39,8 +40,9 @@ avoid_mpc:
     gain_a_y: 0.999999
     gain_a_z: 0.999999
 
-    speed: 8.0
-    drone_radius: 0.0
+    speed: 6.0
+    # Must match the collision-cost model training configuration.
+    collision_rq: 0.3
 
     a_min_z: 6.0
     a_max_z: 14.0
@@ -76,8 +78,18 @@ avoid_mpc:
 
     depth_cost_cnn_onnx: ""
     depth_cost_mlp_onnx: ""
+    depth_cost_adjustment_cnn_onnx: ""
     depth_cost_adjustment_mlp_onnx: ""
+    # Optional GRU temporal encoder. Empty keeps the raw CNN scene feature.
+    depth_cost_temporal_onnx: ""
     depth_cost_fov_x_half_tan: 1.0
-    enable_waypoint_adjustment: true
+    depth_cost_fov_y_half_tan: 0.75
+    depth_cost_fov_max_depth: 24.0
+    # Add a keyframe when the latest keyframe covers less than this fraction
+    # of the candidate frame's FOV volume.
+    depth_cost_keyframe_overlap_threshold: 0.75
+    depth_cost_max_keyframes: 8
+    depth_cost_speed_mtp: 2.0
+    enable_waypoint_adjustment: false
     # Two threads gives lower latency without monopolizing the ROS executor.
     depth_cost_intra_op_threads: 2

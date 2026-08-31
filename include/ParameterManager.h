@@ -22,7 +22,6 @@ public:
         std::vector<double> gains;
         std::vector<double> taus;
         std::string soPath;
-        double droneRadius;
 
         double aMinZ;
         double aMaxZ;
@@ -48,8 +47,13 @@ public:
 
         std::string depthCostCnnPath;
         std::string depthCostMlpPath;
+        std::string depthCostAdjustmentCnnPath;
         std::string depthCostAdjustmentMlpPath;
+        std::string depthCostTemporalPath;
         double depthCostFovXHalfTan;
+        int depthCostMaxKeyframes;
+        double depthCostSpeedMtp;
+        double collisionRq;
         bool enableWaypointAdjustment;
         int depthCostIntraOpThreads;
     };

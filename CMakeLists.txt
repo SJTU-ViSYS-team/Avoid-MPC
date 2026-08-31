@@ -1,9 +1,8 @@
 cmake_minimum_required(VERSION 3.5)
 project(avoid_mpc)
 
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 14)
-endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic -O3)
@@ -35,6 +34,7 @@ add_executable(mpc_obstacle_avoidance_node
   src/mpc_obstacle_avoidance_node.cpp
   src/HighLvlMpc.cpp
   src/DepthCostInference.cpp
+  src/DepthFov.cpp
   src/AvoidanceStateMachine.cpp
   src/ParameterManager.cpp
   src/COGFilter.cpp
@@ -78,6 +78,32 @@ if(BUILD_TESTING)
   target_include_directories(test_online_tau_estimator PRIVATE
     include
     ${EIGEN3_INCLUDE_DIR}
+  )
+
+  ament_add_gtest(test_depth_fov
+    test/test_depth_fov.cpp
+    src/DepthFov.cpp
+  )
+  target_include_directories(test_depth_fov PRIVATE
+    include
+    ${EIGEN3_INCLUDE_DIR}
+  )
+
+  ament_add_gtest(test_depth_cost_inference
+    test/test_depth_cost_inference.cpp
+    src/DepthCostInference.cpp
+  )
+  target_include_directories(test_depth_cost_inference PRIVATE
+    include
+    ${EIGEN3_INCLUDE_DIR}
+    ${ONNXRUNTIME_INCLUDE_DIR}
+  )
+  target_link_libraries(test_depth_cost_inference
+    ${OpenCV_LIBS}
+    ${ONNXRUNTIME_LIBRARY}
+  )
+  target_compile_definitions(test_depth_cost_inference PRIVATE
+    AVOID_MPC_MODEL_DIR="${PROJECT_SOURCE_DIR}/models"
   )
 endif()
 

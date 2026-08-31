@@ -13,9 +13,13 @@ def generate_launch_description():
     mpc_so = LaunchConfiguration("mpc_so")
     depth_cost_cnn_onnx = LaunchConfiguration("depth_cost_cnn_onnx")
     depth_cost_mlp_onnx = LaunchConfiguration("depth_cost_mlp_onnx")
+    depth_cost_adjustment_cnn_onnx = LaunchConfiguration(
+        "depth_cost_adjustment_cnn_onnx"
+    )
     depth_cost_adjustment_mlp_onnx = LaunchConfiguration(
         "depth_cost_adjustment_mlp_onnx"
     )
+    depth_cost_temporal_onnx = LaunchConfiguration("depth_cost_temporal_onnx")
     con_dt = LaunchConfiguration("con_dt")
     task = LaunchConfiguration("task")
     tau_fit_enable = LaunchConfiguration("tau_fit_enable")
@@ -35,7 +39,9 @@ def generate_launch_description():
             DeclareLaunchArgument("mpc_so"),
             DeclareLaunchArgument("depth_cost_cnn_onnx"),
             DeclareLaunchArgument("depth_cost_mlp_onnx"),
+            DeclareLaunchArgument("depth_cost_adjustment_cnn_onnx"),
             DeclareLaunchArgument("depth_cost_adjustment_mlp_onnx"),
+            DeclareLaunchArgument("depth_cost_temporal_onnx", default_value=""),
             DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
             DeclareLaunchArgument("tau_fit_enable", default_value="true"),
@@ -85,9 +91,13 @@ def generate_launch_description():
                         "mpc_so": mpc_so,
                         "depth_cost_cnn_onnx": depth_cost_cnn_onnx,
                         "depth_cost_mlp_onnx": depth_cost_mlp_onnx,
+                        "depth_cost_adjustment_cnn_onnx": (
+                            depth_cost_adjustment_cnn_onnx
+                        ),
                         "depth_cost_adjustment_mlp_onnx": (
                             depth_cost_adjustment_mlp_onnx
                         ),
+                        "depth_cost_temporal_onnx": depth_cost_temporal_onnx,
                         "task": task,
                         "visualize": visualize,
                         "tau_fit_enable": tau_fit_enable,

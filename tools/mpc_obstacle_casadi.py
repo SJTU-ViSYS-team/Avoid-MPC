@@ -10,29 +10,21 @@ import numpy as np
 import yaml
 
 
-POLYNOMIAL_COEFF_NAMES = (
-    "a2x",
-    "a1x",
-    "a2y",
-    "a1y",
-    "a2z",
-    "a1z",
-    "axy",
-    "axz",
-    "ayz",
-    "b",
+COST_STATE_NAMES = ("px", "py", "pz", "vx", "vy", "vz")
+Q_UPPER_TRIANGLE = tuple(
+    (row, col)
+    for row in range(len(COST_STATE_NAMES))
+    for col in range(row, len(COST_STATE_NAMES))
 )
-FIELD_NAMES = ("s", "dx", "dy", "dz")
-FIELD_COEFF_NAMES = tuple(
-    f"{field}_{coefficient}"
-    for field in FIELD_NAMES
-    for coefficient in POLYNOMIAL_COEFF_NAMES
-)
-SDF_COEFF_DIM = len(POLYNOMIAL_COEFF_NAMES)
+COST_COEFF_NAMES = tuple(
+    f"Q_{COST_STATE_NAMES[row]}_{COST_STATE_NAMES[col]}"
+    for row, col in Q_UPPER_TRIANGLE
+) + ("B",)
+COST_COEFF_DIM = len(COST_COEFF_NAMES)
 
 
 class high_lvl_mpc:
-    """High-level quadrotor MPC with a learned local-SDF hard constraint."""
+    """High-level quadrotor MPC minimizing a learned collision cost."""
 
     def __init__(self, T, dt, so_path="./nmpc.so", use_drag_coefficient=False):
         self.so_path = so_path
@@ -45,7 +37,7 @@ class high_lvl_mpc:
         self._s_dim = 9
         # control: ax_cmd, ay_cmd, az_cmd
         self._u_dim = 3
-        self._coeff_dim = len(FIELD_COEFF_NAMES)
+        self._coeff_dim = COST_COEFF_DIM
         self._weights_dim = self._s_dim * 2 + self._u_dim + 1
         self._initDynamics(use_drag_coefficient)
 
@@ -69,11 +61,10 @@ class high_lvl_mpc:
             + self._s_dim
             + self._u_dim * 2
             + self._weights_dim
-            + 1
         )
         P = ca.SX.sym("P", p_dim)
 
-        gain_start_index = -self._u_dim * 2 - self._weights_dim - 1
+        gain_start_index = -self._u_dim * 2 - self._weights_dim
         tau_start_index = gain_start_index + self._u_dim
         gain = P[gain_start_index: gain_start_index + self._u_dim]
         tau = P[tau_start_index: tau_start_index + self._u_dim]
@@ -110,16 +101,15 @@ class high_lvl_mpc:
         self.ref_traj = P[self._s_dim: self._s_dim + self._s_dim * self._N]
         coeff_start_index = self._s_dim + self._s_dim * self._N
         coeff_size = self._coeff_dim * self._N
-        self.field_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
+        self.cost_coeffs = P[coeff_start_index: coeff_start_index + coeff_size]
         target_start_index = coeff_start_index + coeff_size
         self.target = P[target_start_index: target_start_index + self._s_dim]
 
-        weights = P[-self._weights_dim - 1: -1]
+        weights = P[-self._weights_dim:]
         self._Q_goal = ca.diag(weights[0: self._s_dim])
         self._Q_pen = ca.diag(weights[self._s_dim: self._s_dim * 2])
         self._Q_u = ca.diag(weights[self._s_dim * 2: self._s_dim * 2 + self._u_dim])
-        self.obstacle_velocity_lambda = weights[-1]
-        self.drone_radius = P[-1]
+        self.collision_cost_weight = weights[-1]
 
         self.nlp_w = [X[:, 0]]
         self.nlp_g = [X[:, 0] - P[0: self._s_dim]]
@@ -140,29 +130,20 @@ class high_lvl_mpc:
                 cost_gap_k = delta_p_k.T @ self._Q_pen @ delta_p_k
 
             coeff_index = self._coeff_dim * k
-            coeff = self.field_coeffs[coeff_index: coeff_index + self._coeff_dim]
-            dp = X[0:3, k + 1] - x_target[0:3]
-            predicted_sdf, obstacle_direction = self.eval_local_fields(
-                dp, coeff
+            coeff = self.cost_coeffs[coeff_index: coeff_index + self._coeff_dim]
+            predicted_collision_cost = self.eval_collision_cost(
+                X[0:3, k + 1] - x_target[0:3], X[3:6, k + 1], coeff
             )
-            toward_obstacle_speed = ca.fmax(
-                0, ca.dot(X[3:6, k + 1], obstacle_direction)
-            )
-            cost_obstacle_velocity_k = (
-                self.obstacle_velocity_lambda * toward_obstacle_speed**2
-            )
+            cost_collision_k = self.collision_cost_weight * predicted_collision_cost
 
             delta_u_k = U[:, k] - [0, 0, self._gz]
             cost_u_k = delta_u_k.T @ self._Q_u @ delta_u_k
             self.mpc_obj += (
-                cost_goal_k + cost_u_k + cost_gap_k + cost_obstacle_velocity_k
+                cost_goal_k + cost_u_k + cost_gap_k + cost_collision_k
             )
 
             self.nlp_w += [X[:, k + 1]]
             self.nlp_g += [X_next[:, k] - X[:, k + 1]]
-            # The network predicts clearance after subtracting the collision
-            # query radius, so zero is the correct hard-constraint boundary.
-            self.nlp_g += [predicted_sdf]
 
         self.nlp_dict = {
             "f": self.mpc_obj,
@@ -174,39 +155,21 @@ class high_lvl_mpc:
             "verbose": False,
             "ipopt.tol": 1e-4,
             "ipopt.acceptable_tol": 1e-8,
-            "ipopt.max_iter": 10,
+            "ipopt.max_iter": 50,
             "ipopt.warm_start_init_point": "yes",
             "ipopt.print_level": 0,
             "print_time": False,
         }
         self.solver = ca.nlpsol("solver", "ipopt", self.nlp_dict, self.ipopt_options)
 
-    def eval_local_fields(self, dp, coeff):
-        dx, dy, dz = dp[0], dp[1], dp[2]
-        basis = [
-            dx * dx,
-            dx,
-            dy * dy,
-            dy,
-            dz * dz,
-            dz,
-            dx * dy,
-            dx * dz,
-            dy * dz,
-            1,
-        ]
-        fields = [
-            sum(
-                coeff[field_index * SDF_COEFF_DIM + coefficient_index]
-                * basis[coefficient_index]
-                for coefficient_index in range(SDF_COEFF_DIM)
-            )
-            for field_index in range(len(FIELD_NAMES))
-        ]
-        return fields[0], ca.vertcat(*fields[1:])
-
-    def softplus(self, x):
-        return ca.log(1 + ca.exp(x))
+    def eval_collision_cost(self, position, velocity, coeff):
+        """Evaluate x.T @ Q @ x + B with packed upper-triangular Q."""
+        state = ca.vertcat(position, velocity)
+        cost = coeff[-1]
+        for index, (row, col) in enumerate(Q_UPPER_TRIANGLE):
+            multiplier = 1 if row == col else 2
+            cost += multiplier * coeff[index] * state[row] * state[col]
+        return cost
 
     def GenenateSoDescription(self):
         base_path = os.path.join(os.path.dirname(self.so_path), "description")
@@ -227,15 +190,16 @@ class high_lvl_mpc:
                     "N": self._N,
                     "parameter_layout": (
                         f"init_state + ref_state[N] + "
-                        f"field_coeff[{self._coeff_dim}*N] + target_state + "
+                        f"cost_coeff[{self._coeff_dim}*N] + target_state + "
                         f"gains[{self._u_dim}] + tau[{self._u_dim}] + "
-                        f"weights[{self._weights_dim}] + drone_radius"
+                        f"weights[{self._weights_dim}]"
                     ),
-                    "field_coeff_names": list(FIELD_COEFF_NAMES),
-                    "hard_constraint": "predicted_sdf >= 0",
+                    "cost_coeff_names": list(COST_COEFF_NAMES),
+                    "hard_constraint": None,
                     "stage_cost": (
-                        "obstacle_velocity_lambda * "
-                        "max(0, velocity dot normalize(direction))^2"
+                        "collision_cost_weight * "
+                        "([position-reference_waypoint, velocity]^T Q "
+                        "[position-reference_waypoint, velocity] + B)"
                     ),
                 },
                 f,
@@ -260,13 +224,13 @@ class high_lvl_mpc:
         print("Done")
 
     def solve(
-        self, ref_states, gain, tau, weights, drone_radius, nlp_w0, lbw, ubw, lbg, ubg
+        self, ref_states, gain, tau, weights, nlp_w0, lbw, ubw, lbg, ubg
     ):
         self.sol = self.solver(
             x0=nlp_w0,
             lbx=lbw,
             ubx=ubw,
-            p=ref_states + gain + tau + weights + [drone_radius],
+            p=ref_states + gain + tau + weights,
             lbg=lbg,
             ubg=ubg,
         )
@@ -326,7 +290,7 @@ def read_params_from_yaml(yaml_path):
         "u_a_x",
         "u_a_y",
         "u_a_z",
-        "obstacle_velocity_lambda",
+        "collision_cost_weight",
     ):
         weights.append(files[name])
     for name in ("tau_a_x", "tau_a_y", "tau_a_z"):
@@ -343,7 +307,6 @@ def read_params_from_yaml(yaml_path):
         files["mpc_dt"],
         use_drag_coefficient,
         files["mpc_max_iter"],
-        files["drone_radius"],
     )
 
 def build_parser():
@@ -356,7 +319,9 @@ def build_parser():
     )
     parser.add_argument(
         "--so",
-        default=os.path.join(os.path.dirname(__file__), "../so", "mpc_obstacle_v2.so"),
+        default=os.path.join(
+            os.path.dirname(__file__), "../so", "mpc_collision_cost_v1.so"
+        ),
     )
     parser.add_argument("--no_generate_so", action="store_true")
     return parser
@@ -372,7 +337,6 @@ if __name__ == "__main__":
         mpc_dt,
         use_drag_coefficient,
         _max_iter_num,
-        _drone_radius,
     ) = read_params_from_yaml(args.yaml)
 
     if not args.no_generate_so:

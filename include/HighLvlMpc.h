@@ -12,7 +12,6 @@ public:
     void SetupWeights(const std::vector<double> &weights);
     void SetupTau(const std::vector<double> &tau);
     void SetupGains(const std::vector<double> &gains);
-    void SetDroneRadius(const double droneRadius);
     void SetDroneAccelLimits(const double aMinZ, const double aMaxZ,
                              const double aMaxXy);
     void SetInitialWaypoints(
@@ -24,7 +23,6 @@ private:
     int mN;
     int mDimX;
     int mDimU;
-    double mDroneRadius;
     std::vector<double> mTau;
     std::vector<double> mGains;
     std::vector<double> mWeights;

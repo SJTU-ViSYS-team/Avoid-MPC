@@ -67,3 +67,23 @@ TEST(DepthFov, SelectsNearestFrameThatContainsWaypoint) {
     EXPECT_EQ(fov.FindNearestContaining(poses, {100.0, 0.0, 10.0}),
               poses.size());
 }
+
+TEST(DepthFov, SelectsNearestFrameWithoutFovContainmentForFallback) {
+    DepthFov fov;
+    fov.Configure(Eigen::Matrix4d::Identity(), 1.0, 1.0, 20.0);
+    const std::vector<Eigen::Matrix4d> poses = {
+        PoseAt(0.0, 0.0, 0.0), PoseAt(0.0, 0.0, 8.0),
+        PoseAt(30.0, 0.0, 0.0)};
+
+    const Eigen::Vector3d outsideEveryFov(100.0, 0.0, 10.0);
+    EXPECT_EQ(fov.FindNearestContaining(poses, outsideEveryFov), poses.size());
+    EXPECT_EQ(fov.FindNearest(poses, outsideEveryFov), 2u);
+}
+
+TEST(DepthFov, NearestFallbackPrefersNewerFrameWhenDistancesTie) {
+    DepthFov fov;
+    const std::vector<Eigen::Matrix4d> poses = {
+        PoseAt(0.0, 0.0, 0.0), PoseAt(0.0, 0.0, 0.0)};
+
+    EXPECT_EQ(fov.FindNearest(poses, {1.0, 0.0, 0.0}), 1u);
+}

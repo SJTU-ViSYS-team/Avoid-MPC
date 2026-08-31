@@ -1,7 +1,52 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/collision_cost2/run5/model_final.pth",
-  "coefficient_dim": 28,
+  "checkpoint": "/home/zlz/depth2cost/exps/keyframe/run21/model_final.pth",
+  "coefficient_dim": 22,
   "coordinate_mode": "capture_frame",
+  "cost_polynomial": {
+    "B": "b_squared",
+    "Q": "q_transpose_q_plus_0.1_identity",
+    "Q_identity_weight": 0.1,
+    "Q_minimum_eigenvalue": 0.1,
+    "linear_term": null,
+    "mpc_form": "x_transpose_Q_x_plus_B",
+    "network_output": "upper_triangular_q_then_b",
+    "network_output_name": "cost_factors",
+    "network_output_names": [
+      "q_px_px",
+      "q_px_py",
+      "q_px_pz",
+      "q_px_vx",
+      "q_px_vy",
+      "q_px_vz",
+      "q_py_py",
+      "q_py_pz",
+      "q_py_vx",
+      "q_py_vy",
+      "q_py_vz",
+      "q_pz_pz",
+      "q_pz_vx",
+      "q_pz_vy",
+      "q_pz_vz",
+      "q_vx_vx",
+      "q_vx_vy",
+      "q_vx_vz",
+      "q_vy_vy",
+      "q_vy_vz",
+      "q_vz_vz",
+      "b"
+    ],
+    "position_center": "conditioning_waypoint",
+    "position_variables": [
+      "horizon_position_minus_conditioning_waypoint_x",
+      "horizon_position_minus_conditioning_waypoint_y",
+      "horizon_position_minus_conditioning_waypoint_z"
+    ],
+    "velocity_variables": [
+      "horizon_velocity_x",
+      "horizon_velocity_y",
+      "horizon_velocity_z"
+    ]
+  },
   "depth_preprocessing": {
     "clamp": [
       0.3,
@@ -29,16 +74,46 @@
       64
     ]
   },
-  "exported_at": "2026-08-26T07:52:22.557995+00:00",
+  "exported_at": "2026-08-31T09:57:17.722698+00:00",
   "files": {
-    "depth2cost_adjustment_mlp.onnx": "7cd1dabe5f13ba79ae6a5025c6949a302cbc8ad19b20aaf742e623f8bb804887",
-    "depth2cost_cnn.onnx": "24e8fcdb6638712fe2dd4819f98eba17b2c648e0bb689019c8b90afa38fde734",
-    "depth2cost_mlp.onnx": "fcae777fa76b55dba885579254715647f981d8b69364ddadaa94ee1a9402f933"
+    "depth2cost_adjustment_cnn.onnx": "f8dea8fd1db6d3af942a6e2710845bb0746709cee97b114afed9347fc23f1338",
+    "depth2cost_adjustment_mlp.onnx": "289cabdf9bc4ac608bd80b2dbeb254c6e0211a19ec35868354821999e7c2b4cb",
+    "depth2cost_cnn.onnx": "70cfad95d5daf5e38ae5e520eca234140efa2aef6f7faf3f01fe496ad3ff1098",
+    "depth2cost_mlp.onnx": "a5ffefdea676631a874ce0602ecfd20cb055800c8511b0a0d6eb47b4110bd3b0",
+    "depth2cost_temporal.onnx": "1e8be4296c483008ee1226837a5801e84d57ed2763442136b03c74a046052ec7"
+  },
+  "frame_temporal_encoder": {
+    "causal": true,
+    "file": "depth2cost_temporal.onnx",
+    "frame_context": [
+      "body_rotation_column_2_x",
+      "body_rotation_column_2_y",
+      "body_rotation_column_2_z",
+      "horizon_velocity_x",
+      "horizon_velocity_y",
+      "horizon_velocity_z"
+    ],
+    "input_names": [
+      "scene_features",
+      "frame_context"
+    ],
+    "output_name": "enhanced_scene_features",
+    "residual": true,
+    "sequence_order": "oldest_to_newest"
   },
   "waypoint_adjustment": {
-    "apply_only_to_inflated_obstacle_collisions": true,
+    "collision_scope": "original_waypoint_inside_collision_query_radius",
+    "feature_encoder": "depth2cost_adjustment_cnn.onnx",
     "output_dim": 3,
     "output_frame": "horizon",
-    "output_name": "waypoint_delta"
-  }
+    "output_name": "waypoint_delta",
+    "regularization": "mean_squared_waypoint_delta_norm",
+    "training_supervision": "endpoint_collision_cost"
+  },
+  "waypoint_input": [
+    "horizon_waypoint_x",
+    "horizon_waypoint_y",
+    "horizon_waypoint_z",
+    "collision_rq"
+  ]
 }

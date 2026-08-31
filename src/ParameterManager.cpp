@@ -50,7 +50,7 @@ void ParameterManager::SetupConParam(
         "path_p_y", "path_p_z", "path_v_x", "path_v_y", "path_v_z",
         "path_a_x", "path_a_y", "path_a_z", "u_a_x",    "u_a_y",
         "u_a_z",
-        "obstacle_velocity_lambda"};
+        "collision_cost_weight"};
     con.weights.clear();
     for (const std::string &name : weightsName) {
         double weight = 0.0;
@@ -75,7 +75,6 @@ void ParameterManager::SetupConParam(
     }
     ReadParam(nodeHandle, "speed", con.speed, 0.0);
     ReadParam(nodeHandle, "mpc_so", con.soPath, std::string());
-    ReadParam(nodeHandle, "drone_radius", con.droneRadius, 0.0);
     ReadParam(nodeHandle, "a_min_z", con.aMinZ, 0.0);
     ReadParam(nodeHandle, "a_max_z", con.aMaxZ, 0.0);
     ReadParam(nodeHandle, "a_max_xy", con.aMaxXy, 0.0);
@@ -108,10 +107,18 @@ void ParameterManager::SetupConParam(
               std::string());
     ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,
               std::string());
+    ReadParam(nodeHandle, "depth_cost_adjustment_cnn_onnx",
+              con.depthCostAdjustmentCnnPath, std::string());
     ReadParam(nodeHandle, "depth_cost_adjustment_mlp_onnx",
               con.depthCostAdjustmentMlpPath, std::string());
+    ReadParam(nodeHandle, "depth_cost_temporal_onnx",
+              con.depthCostTemporalPath, std::string());
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
+    ReadParam(nodeHandle, "depth_cost_max_keyframes",
+              con.depthCostMaxKeyframes, 8);
+    ReadParam(nodeHandle, "depth_cost_speed_mtp", con.depthCostSpeedMtp, 2.0);
+    ReadParam(nodeHandle, "collision_rq", con.collisionRq, 1.0);
     ReadParam(nodeHandle, "enable_waypoint_adjustment",
               con.enableWaypointAdjustment, true);
     ReadParam(nodeHandle, "depth_cost_intra_op_threads",

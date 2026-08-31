@@ -1,11 +1,12 @@
 #include "HighLvlMpc.h"
 
 #include <algorithm>
-#include <limits>
+#include <stdexcept>
 
 namespace {
 constexpr double kMinPositionZ = 0.5;
-constexpr double kSdfHardConstraintLowerBound = 0.0;
+constexpr std::size_t kCollisionCostCoeffDim = 22;
+constexpr std::size_t kExpectedWeightsDim = 22;
 }
 
 ObstacleAvoidanceMPC::ObstacleAvoidanceMPC() {
@@ -38,9 +39,6 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
     xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
-    const std::vector<double> sdfMin = {kSdfHardConstraintLowerBound};
-    const std::vector<double> sdfMax = {casadi::inf};
-
     mNlpW0 = quadS0;
     mLbw = xMin;
     mUbw = xMax;
@@ -55,8 +53,6 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
         mUbw.insert(mUbw.end(), xMax.begin(), xMax.end());
         mLbg.insert(mLbg.end(), gMin.begin(), gMin.end());
         mUbg.insert(mUbg.end(), gMax.begin(), gMax.end());
-        mLbg.insert(mLbg.end(), sdfMin.begin(), sdfMin.end());
-        mUbg.insert(mUbg.end(), sdfMax.begin(), sdfMax.end());
     }
     mSolver = casadi::nlpsol("solve", "ipopt", soPath, ipopt_options);
     ipopt_options["ipopt.max_iter"] = 10;
@@ -67,15 +63,22 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
     mGains = {1, 1, 1};
 }
 void ObstacleAvoidanceMPC::SetupWeights(const std::vector<double> &weights) {
+    if (weights.size() != kExpectedWeightsDim) {
+        throw std::invalid_argument(
+            "collision-cost MPC requires 22 objective weights");
+    }
     mWeights = weights;
 }
 void ObstacleAvoidanceMPC::SetupTau(const std::vector<double> &tau) {
+    if (tau.size() != static_cast<std::size_t>(mDimU)) {
+        throw std::invalid_argument("MPC tau vector must contain 3 values");
+    }
     mTau = tau;
 }
-void ObstacleAvoidanceMPC::SetDroneRadius(const double droneRadius) {
-    mDroneRadius = droneRadius;
-}
 void ObstacleAvoidanceMPC::SetupGains(const std::vector<double> &gains) {
+    if (gains.size() != static_cast<std::size_t>(mDimU)) {
+        throw std::invalid_argument("MPC gain vector must contain 3 values");
+    }
     mGains = gains;
 }
 void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
@@ -88,8 +91,6 @@ void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
     xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
-    const std::vector<double> sdfMin = {kSdfHardConstraintLowerBound};
-    const std::vector<double> sdfMax = {casadi::inf};
     mLbw = xMin;
     mUbw = xMax;
     mLbg = gMin;
@@ -101,8 +102,6 @@ void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
         mUbw.insert(mUbw.end(), xMax.begin(), xMax.end());
         mLbg.insert(mLbg.end(), gMin.begin(), gMin.end());
         mUbg.insert(mUbg.end(), gMax.begin(), gMax.end());
-        mLbg.insert(mLbg.end(), sdfMin.begin(), sdfMin.end());
-        mUbg.insert(mUbg.end(), sdfMax.begin(), sdfMax.end());
     }
 }
 void ObstacleAvoidanceMPC::SetInitialWaypoints(
@@ -125,6 +124,15 @@ void ObstacleAvoidanceMPC::SetInitialWaypoints(
 double ObstacleAvoidanceMPC::Solve(
     const std::vector<double> &vecRefStates, std::vector<double> &u,
     std::vector<std::vector<double>> &x0Array, bool faster) {
+    const std::size_t expectedReferenceParameters =
+        static_cast<std::size_t>(mDimX) +
+        static_cast<std::size_t>(mN * mDimX) +
+        static_cast<std::size_t>(mN) * kCollisionCostCoeffDim +
+        static_cast<std::size_t>(mDimX);
+    if (vecRefStates.size() != expectedReferenceParameters) {
+        throw std::invalid_argument(
+            "collision-cost MPC reference parameter vector has wrong size");
+    }
     std::vector<double> refStatesCopy = vecRefStates;
     for (double gain : mGains) {
         refStatesCopy.push_back(gain);
@@ -135,7 +143,6 @@ double ObstacleAvoidanceMPC::Solve(
     for (double weight : mWeights) {
         refStatesCopy.push_back(weight);
     }
-    refStatesCopy.push_back(mDroneRadius);
     casadi::DM refStates = refStatesCopy;
     casadi::DMDict args;
     args["x0"] = mNlpW0;
@@ -151,20 +158,6 @@ double ObstacleAvoidanceMPC::Solve(
         sol = mSolver(args);
     }
     std::vector<double> sol_x0 = sol["x"].get_elements();
-    const std::vector<double> solConstraints = sol["g"].get_elements();
-
-    double minPredictedSdf = std::numeric_limits<double>::infinity();
-    for (int k = 0; k < mN; ++k) {
-        const size_t sdfIndex =
-            2 * static_cast<size_t>(mDimX) +
-            static_cast<size_t>(k) * static_cast<size_t>(mDimX + 1);
-        if (sdfIndex >= solConstraints.size()) {
-            return -std::numeric_limits<double>::infinity();
-        }
-        minPredictedSdf =
-            std::min(minPredictedSdf, solConstraints[sdfIndex]);
-    }
-
     u.clear();
     u.resize(mDimU);
     for (int i = 0; i < mDimU; i++) {
@@ -172,11 +165,14 @@ double ObstacleAvoidanceMPC::Solve(
     }
     mNlpW0 = sol_x0;
     x0Array.clear();
-    for (int i = 0; i < sol_x0.size() - mDimX; i++) {
-        if (i % (mDimX + mDimU) == 0) {
+    const std::size_t packedStageSize =
+        static_cast<std::size_t>(mDimX + mDimU);
+    const std::size_t terminalStateSize = static_cast<std::size_t>(mDimX);
+    for (std::size_t i = 0; i < sol_x0.size() - terminalStateSize; ++i) {
+        if (i % packedStageSize == 0) {
             x0Array.push_back(std::vector<double>());
         }
         x0Array.back().push_back(sol_x0[i]);
     }
-    return minPredictedSdf;
+    return static_cast<double>(sol["f"]);
 }

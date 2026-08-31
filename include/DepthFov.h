@@ -27,6 +27,12 @@ public:
         const std::vector<Eigen::Matrix4d> &frameTwbs,
         const Eigen::Vector3d &worldPoint) const;
 
+    // Returns the frame with the smallest camera-to-waypoint distance without
+    // requiring FOV containment. Prefer a newer frame when distances tie.
+    std::size_t FindNearest(
+        const std::vector<Eigen::Matrix4d> &frameTwbs,
+        const Eigen::Vector3d &worldPoint) const;
+
     Eigen::Vector3d CameraPosition(const Eigen::Matrix4d &Twb) const;
 
 private:
