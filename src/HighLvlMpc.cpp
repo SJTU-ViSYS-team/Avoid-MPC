@@ -5,7 +5,7 @@
 
 namespace {
 constexpr double kMinPositionZ = 0.5;
-constexpr std::size_t kCollisionCostCoeffDim = 22;
+constexpr std::size_t kCollisionCostCoeffDim = 28;
 constexpr std::size_t kExpectedWeightsDim = 22;
 }
 

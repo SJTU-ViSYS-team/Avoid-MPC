@@ -45,13 +45,13 @@ public:
         double tauFitApplyTimeConstant;
         double tauFitMaxApplyRate;
 
-        std::string depthCostCnnPath;
+        std::string depthCostEncoderPath;
         std::string depthCostMlpPath;
-        std::string depthCostAdjustmentCnnPath;
         std::string depthCostAdjustmentMlpPath;
-        std::string depthCostTemporalPath;
         double depthCostFovXHalfTan;
-        int depthCostMaxKeyframes;
+        double depthCostFovYHalfTan;
+        double depthCostFovMaxDepth;
+        double depthCostKeyframeOverlapThreshold;
         double depthCostSpeedMtp;
         double collisionRq;
         bool enableWaypointAdjustment;

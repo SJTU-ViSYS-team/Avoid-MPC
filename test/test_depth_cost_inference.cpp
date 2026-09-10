@@ -1,5 +1,7 @@
 #include "DepthCostInference.h"
 
+#include <Eigen/Cholesky>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -17,7 +19,16 @@ bool DeployedModelUsesFactorizedCost() {
     std::ifstream manifest(ModelPath("depth2cost_model.json"));
     const std::string text((std::istreambuf_iterator<char>(manifest)),
                            std::istreambuf_iterator<char>());
-    return text.find("\"coefficient_dim\": 22") != std::string::npos;
+    return text.find("\"coefficient_dim\": 28") != std::string::npos;
+}
+
+bool DeployedModelUsesVelocityWaypoint() {
+    std::ifstream manifest(ModelPath("depth2cost_model.json"));
+    const std::string text((std::istreambuf_iterator<char>(manifest)),
+                           std::istreambuf_iterator<char>());
+    return text.find("horizon_waypoint_velocity_x") != std::string::npos &&
+           text.find("horizon_waypoint_velocity_y") != std::string::npos &&
+           text.find("horizon_waypoint_velocity_z") != std::string::npos;
 }
 
 double EvaluateCost(const std::vector<double> &coefficients,
@@ -33,7 +44,12 @@ double EvaluateCost(const std::vector<double> &coefficients,
             Q(col, row) = coefficients[index++];
         }
     }
-    return (state.transpose() * Q * state)(0, 0) + coefficients.back();
+    Eigen::Matrix<double, 6, 1> g;
+    for (std::size_t axis = 0; axis < 6; ++axis) {
+        g(axis) = coefficients[21 + axis];
+    }
+    return (state.transpose() * Q * state)(0, 0) + g.dot(state) +
+           coefficients.back();
 }
 
 double EvaluateFactorCost(const std::vector<double> &factors,
@@ -48,43 +64,74 @@ double EvaluateFactorCost(const std::vector<double> &factors,
             q(row, col) = factors[index++];
         }
     }
-    return (q * state).squaredNorm() + 0.1 * state.squaredNorm() +
-           factors.back() * factors.back();
+    const Eigen::Matrix<double, 6, 1> regularizer =
+        (Eigen::Matrix<double, 6, 1>() << 0.1, 0.1, 0.1, 0.001, 0.1, 0.1)
+            .finished();
+    Eigen::Matrix<double, 6, 1> g;
+    for (std::size_t axis = 0; axis < 6; ++axis) {
+        g(axis) = factors[21 + axis];
+    }
+    Eigen::Matrix<double, 6, 6> Q = q.transpose() * q;
+    Q.diagonal() += regularizer;
+    const double b = factors.back();
+    const double B = 0.25 * g.dot(Q.ldlt().solve(g)) + b * b;
+    return (q * state).squaredNorm() +
+           (regularizer.array() * state.array().square()).sum() +
+           g.dot(state) + B;
 }
 } // namespace
 
-TEST(DepthCostInferenceTest, RunsIndependentEncodersAndCostMlp) {
-    if (!DeployedModelUsesFactorizedCost()) {
-        GTEST_SKIP() << "deployed ONNX model predates the 22-value q,b output";
+TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
+    if (!DeployedModelUsesFactorizedCost() ||
+        !DeployedModelUsesVelocityWaypoint() ||
+        !std::ifstream(ModelPath("depth2cost_encoder.onnx")).good()) {
+        GTEST_SKIP() << "deployed ONNX model predates the shared 5-frame "
+                        "ViT or 7D waypoint interface";
     }
     DepthCostInference inference;
     ASSERT_TRUE(inference.Initialize(
-        ModelPath("depth2cost_cnn.onnx"),
+        ModelPath("depth2cost_encoder.onnx"),
         ModelPath("depth2cost_mlp.onnx"),
-        ModelPath("depth2cost_adjustment_cnn.onnx"),
         ModelPath("depth2cost_adjustment_mlp.onnx"),
-        std::string(), 1.0, 2.0, 1.0, true, 1));
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
+        true, 1));
 
     cv::Mat depth(480, 640, CV_32FC1, cv::Scalar(10.0F));
-    std::vector<float> costFeatures;
-    std::vector<float> adjustmentFeatures;
-    ASSERT_TRUE(inference.ExtractSceneFeatures(
-        depth, costFeatures, adjustmentFeatures));
-    EXPECT_EQ(costFeatures.size(), 256U);
-    EXPECT_EQ(adjustmentFeatures.size(), 256U);
-    std::vector<std::vector<float>> enhancedFeatures;
-    std::vector<std::vector<float>> frameContexts(2, std::vector<float>(6, 0.0F));
-    frameContexts[0][1] = 1.0F;
-    frameContexts[1][1] = 1.0F;
-    ASSERT_TRUE(inference.EnhanceCostSceneFeatures(
-        {costFeatures, costFeatures}, frameContexts, enhancedFeatures));
-    ASSERT_EQ(enhancedFeatures.size(), 2U);
-    EXPECT_EQ(enhancedFeatures[0].size(), 256U);
-    EXPECT_EQ(enhancedFeatures[1].size(), 256U);
-    for (const auto &feature : enhancedFeatures) {
-        for (float value : feature) {
-            EXPECT_TRUE(std::isfinite(value));
+    const Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
+    std::vector<float> firstSceneKeys;
+    std::vector<float> firstSceneValues;
+    std::vector<float> sceneKeys;
+    std::vector<float> sceneValues;
+    Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
+    for (int frame = 0; frame < 5; ++frame) {
+        const bool ready = inference.ExtractTemporalFeatures(
+            depth, pose, sceneKeys, sceneValues, sceneTwb);
+        EXPECT_TRUE(ready);
+        if (frame == 0) {
+            firstSceneKeys = sceneKeys;
+            firstSceneValues = sceneValues;
         }
+    }
+    EXPECT_TRUE(inference.HasFullTemporalWindow());
+    constexpr std::size_t kExpectedSceneSize = 1U * 48U * 256U;
+    EXPECT_EQ(firstSceneKeys.size(), kExpectedSceneSize);
+    EXPECT_EQ(firstSceneValues.size(), kExpectedSceneSize);
+    ASSERT_EQ(sceneKeys.size(), kExpectedSceneSize);
+    ASSERT_EQ(sceneValues.size(), kExpectedSceneSize);
+    for (float value : sceneKeys) {
+        EXPECT_TRUE(std::isfinite(value));
+    }
+
+    inference.ResetTemporalState();
+    std::vector<float> resetSceneKeys;
+    std::vector<float> resetSceneValues;
+    Eigen::Matrix4d resetSceneTwb = Eigen::Matrix4d::Identity();
+    ASSERT_TRUE(inference.ExtractTemporalFeatures(
+        depth, pose, resetSceneKeys, resetSceneValues, resetSceneTwb));
+    ASSERT_EQ(resetSceneKeys.size(), firstSceneKeys.size());
+    for (std::size_t i = 0; i < resetSceneKeys.size(); ++i) {
+        EXPECT_NEAR(resetSceneKeys[i], firstSceneKeys[i], 1e-6F);
+        EXPECT_NEAR(resetSceneValues[i], firstSceneValues[i], 1e-6F);
     }
 
     const std::vector<std::vector<double>> references = {
@@ -94,11 +141,11 @@ TEST(DepthCostInferenceTest, RunsIndependentEncodersAndCostMlp) {
     std::vector<std::vector<double>> adjustedReferences;
     std::vector<double> coefficients;
     ASSERT_TRUE(inference.QueryWithFeature(
-        enhancedFeatures.back(), adjustmentFeatures, Eigen::Matrix4d::Identity(),
+        sceneKeys, sceneValues, Eigen::Matrix4d::Identity(),
         references, adjustedReferences, coefficients));
 
     ASSERT_EQ(adjustedReferences.size(), references.size());
-    ASSERT_EQ(coefficients.size(), references.size() * 22U);
+    ASSERT_EQ(coefficients.size(), references.size() * 28U);
     for (double coefficient : coefficients) {
         EXPECT_TRUE(std::isfinite(coefficient));
     }
@@ -127,7 +174,7 @@ TEST(DepthCostInferenceTest, BuildsOrthonormalHorizontalFrame) {
 }
 
 TEST(DepthCostInferenceTest, TransformsLocalCostPolynomialToWorldCoordinates) {
-    std::vector<double> localFactors(22);
+    std::vector<double> localFactors(28);
     for (std::size_t i = 0; i < localFactors.size(); ++i) {
         localFactors[i] = 0.01 * static_cast<double>(i + 1);
     }

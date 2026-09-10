@@ -11,15 +11,11 @@ def generate_launch_description():
     publish_clock = LaunchConfiguration("publish_clock")
     visualize = LaunchConfiguration("visualize")
     mpc_so = LaunchConfiguration("mpc_so")
-    depth_cost_cnn_onnx = LaunchConfiguration("depth_cost_cnn_onnx")
+    depth_cost_encoder_onnx = LaunchConfiguration("depth_cost_encoder_onnx")
     depth_cost_mlp_onnx = LaunchConfiguration("depth_cost_mlp_onnx")
-    depth_cost_adjustment_cnn_onnx = LaunchConfiguration(
-        "depth_cost_adjustment_cnn_onnx"
-    )
     depth_cost_adjustment_mlp_onnx = LaunchConfiguration(
         "depth_cost_adjustment_mlp_onnx"
     )
-    depth_cost_temporal_onnx = LaunchConfiguration("depth_cost_temporal_onnx")
     con_dt = LaunchConfiguration("con_dt")
     task = LaunchConfiguration("task")
     tau_fit_enable = LaunchConfiguration("tau_fit_enable")
@@ -37,11 +33,9 @@ def generate_launch_description():
             DeclareLaunchArgument("publish_clock", default_value="false"),
             DeclareLaunchArgument("visualize", default_value="false"),
             DeclareLaunchArgument("mpc_so"),
-            DeclareLaunchArgument("depth_cost_cnn_onnx"),
+            DeclareLaunchArgument("depth_cost_encoder_onnx"),
             DeclareLaunchArgument("depth_cost_mlp_onnx"),
-            DeclareLaunchArgument("depth_cost_adjustment_cnn_onnx"),
             DeclareLaunchArgument("depth_cost_adjustment_mlp_onnx"),
-            DeclareLaunchArgument("depth_cost_temporal_onnx", default_value=""),
             DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
             DeclareLaunchArgument("tau_fit_enable", default_value="true"),
@@ -53,7 +47,7 @@ def generate_launch_description():
                 parameters=[
                     {
                         "is_vulkan": False,
-                        "update_airsim_img_response_every_n_sec": 0.066,
+                        "update_airsim_img_response_every_n_sec": 0.033,
                         "update_airsim_control_every_n_sec": 0.01,
                         "update_lidar_every_n_sec": 0.0,
                         "publish_clock": publish_clock,
@@ -89,15 +83,11 @@ def generate_launch_description():
                     {
                         "con_dt": con_dt,
                         "mpc_so": mpc_so,
-                        "depth_cost_cnn_onnx": depth_cost_cnn_onnx,
+                        "depth_cost_encoder_onnx": depth_cost_encoder_onnx,
                         "depth_cost_mlp_onnx": depth_cost_mlp_onnx,
-                        "depth_cost_adjustment_cnn_onnx": (
-                            depth_cost_adjustment_cnn_onnx
-                        ),
                         "depth_cost_adjustment_mlp_onnx": (
                             depth_cost_adjustment_mlp_onnx
                         ),
-                        "depth_cost_temporal_onnx": depth_cost_temporal_onnx,
                         "task": task,
                         "visualize": visualize,
                         "tau_fit_enable": tau_fit_enable,

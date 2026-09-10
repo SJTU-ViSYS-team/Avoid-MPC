@@ -11,11 +11,11 @@ public:
     DepthCostInference();
     ~DepthCostInference();
 
-    bool Initialize(const std::string &cnnPath, const std::string &mlpPath,
-                    const std::string &adjustmentCnnPath,
+    bool Initialize(const std::string &encoderPath, const std::string &mlpPath,
                     const std::string &adjustmentMlpPath,
-                    const std::string &temporalPath,
-                    double fovXHalfTan, double speedMtp,
+                    const Eigen::Matrix4d &Tbc, double fovXHalfTan,
+                    double fovYHalfTan, double fovMaxDepth,
+                    double keyframeOverlapThreshold, double speedMtp,
                     double collisionRq, bool enableWaypointAdjustment,
                     int intraOpThreads = 2);
     bool IsReady() const;
@@ -26,15 +26,14 @@ public:
         const Eigen::Matrix4d &Twb,
         std::vector<double> &worldCoefficients);
 
-    bool ExtractSceneFeatures(const cv::Mat &depthImage,
-                              std::vector<float> &costSceneFeatures,
-                              std::vector<float> &adjustmentSceneFeatures);
-    bool EnhanceCostSceneFeatures(
-        const std::vector<std::vector<float>> &rawCostSceneFeatures,
-        const std::vector<std::vector<float>> &frameContexts,
-        std::vector<std::vector<float>> &enhancedCostSceneFeatures);
-    bool QueryWithFeature(const std::vector<float> &costSceneFeatures,
-                          const std::vector<float> &adjustmentSceneFeatures,
+    bool ExtractTemporalFeatures(
+        const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
+        std::vector<float> &sceneKeys, std::vector<float> &sceneValues,
+        Eigen::Matrix4d &sceneTwb);
+    bool HasFullTemporalWindow() const;
+    void ResetTemporalState();
+    bool QueryWithFeature(const std::vector<float> &sceneKeys,
+                          const std::vector<float> &sceneValues,
                           const Eigen::Matrix4d &Twb,
                           const std::vector<std::vector<double>> &refPath,
                           std::vector<std::vector<double>> &adjustedRefPath,

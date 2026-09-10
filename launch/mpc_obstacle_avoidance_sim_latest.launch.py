@@ -10,20 +10,14 @@ def generate_launch_description():
     common_launch = PathJoinSubstitution(
         [avoid_share, "launch", "_mpc_obstacle_avoidance_sim_common.launch.py"]
     )
-    latest_cnn = PathJoinSubstitution(
-        [avoid_share, "models", "depth2cost_cnn.onnx"]
+    latest_encoder = PathJoinSubstitution(
+        [avoid_share, "models", "depth2cost_encoder.onnx"]
     )
     latest_mlp = PathJoinSubstitution(
         [avoid_share, "models", "depth2cost_mlp.onnx"]
     )
-    latest_adjustment_cnn = PathJoinSubstitution(
-        [avoid_share, "models", "depth2cost_adjustment_cnn.onnx"]
-    )
     latest_adjustment_mlp = PathJoinSubstitution(
         [avoid_share, "models", "depth2cost_adjustment_mlp.onnx"]
-    )
-    latest_temporal = PathJoinSubstitution(
-        [avoid_share, "models", "depth2cost_temporal.onnx"]
     )
     default_mpc_so = PathJoinSubstitution(
         [avoid_share, "so", "mpc_collision_cost_v1.so"]
@@ -32,38 +26,26 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("mpc_so", default_value=default_mpc_so),
-            DeclareLaunchArgument("depth_cost_cnn_onnx", default_value=latest_cnn),
-            DeclareLaunchArgument("depth_cost_mlp_onnx", default_value=latest_mlp),
             DeclareLaunchArgument(
-                "depth_cost_adjustment_cnn_onnx",
-                default_value=latest_adjustment_cnn,
+                "depth_cost_encoder_onnx", default_value=latest_encoder
             ),
+            DeclareLaunchArgument("depth_cost_mlp_onnx", default_value=latest_mlp),
             DeclareLaunchArgument(
                 "depth_cost_adjustment_mlp_onnx",
                 default_value=latest_adjustment_mlp,
-            ),
-            DeclareLaunchArgument(
-                "depth_cost_temporal_onnx",
-                default_value=latest_temporal,
             ),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(common_launch),
                 launch_arguments={
                     "mpc_so": LaunchConfiguration("mpc_so"),
-                    "depth_cost_cnn_onnx": LaunchConfiguration(
-                        "depth_cost_cnn_onnx"
+                    "depth_cost_encoder_onnx": LaunchConfiguration(
+                        "depth_cost_encoder_onnx"
                     ),
                     "depth_cost_mlp_onnx": LaunchConfiguration(
                         "depth_cost_mlp_onnx"
                     ),
-                    "depth_cost_adjustment_cnn_onnx": LaunchConfiguration(
-                        "depth_cost_adjustment_cnn_onnx"
-                    ),
                     "depth_cost_adjustment_mlp_onnx": LaunchConfiguration(
                         "depth_cost_adjustment_mlp_onnx"
-                    ),
-                    "depth_cost_temporal_onnx": LaunchConfiguration(
-                        "depth_cost_temporal_onnx"
                     ),
                 }.items(),
             ),

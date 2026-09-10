@@ -89,7 +89,6 @@ private:
 
     ObstacleAvoidanceMPC mHighLvlMpc;
     DepthCostInference mDepthCostInference;
-    std::size_t mDepthMaxFrames;
 
     COGFilter mCogFilter;
     OnlineTauEstimator mTauEstimator;
@@ -117,11 +116,9 @@ private:
     rclcpp::CallbackGroup::SharedPtr mDepthCallbackGroup;
 
     struct DepthFeatureFrame {
-        std::vector<float> rawCostSceneFeatures;
-        std::vector<float> costSceneFeatures;
-        std::vector<float> adjustmentSceneFeatures;
-        std::vector<float> temporalContext;
-        Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+        std::vector<float> sceneKeys;
+        std::vector<float> sceneValues;
+        Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
         rclcpp::Time stamp;
     };
 

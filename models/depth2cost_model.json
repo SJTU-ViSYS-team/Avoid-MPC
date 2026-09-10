@@ -1,15 +1,29 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/keyframe/run21/model_final.pth",
-  "coefficient_dim": 22,
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention/run24/model_final.pth",
+  "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
-    "B": "b_squared",
-    "Q": "q_transpose_q_plus_0.1_identity",
-    "Q_identity_weight": 0.1,
-    "Q_minimum_eigenvalue": 0.1,
-    "linear_term": null,
-    "mpc_form": "x_transpose_Q_x_plus_B",
-    "network_output": "upper_triangular_q_then_b",
+    "B": "one_quarter_g_transpose_Q_inverse_g_plus_b_squared",
+    "Q": "q_transpose_q_plus_diagonal_regularizer",
+    "Q_diagonal_regularizer": [
+      0.1,
+      0.1,
+      0.1,
+      0.001,
+      0.1,
+      0.1
+    ],
+    "Q_regularizer_order": [
+      "px",
+      "py",
+      "pz",
+      "vx",
+      "vy",
+      "vz"
+    ],
+    "linear_term": "g_transpose_x",
+    "mpc_form": "x_transpose_Q_x_plus_g_transpose_x_plus_B",
+    "network_output": "upper_triangular_q_then_linear_g_then_b",
     "network_output_name": "cost_factors",
     "network_output_names": [
       "q_px_px",
@@ -33,6 +47,12 @@
       "q_vy_vy",
       "q_vy_vz",
       "q_vz_vz",
+      "g_px",
+      "g_py",
+      "g_pz",
+      "g_vx",
+      "g_vy",
+      "g_vz",
       "b"
     ],
     "position_center": "conditioning_waypoint",
@@ -55,6 +75,7 @@
     "input_name": "raw_depth",
     "input_shape": [
       1,
+      "frames",
       1,
       480,
       640
@@ -64,46 +85,110 @@
     "inverse_depth_offset": -0.6,
     "inverse_depth_scale": 3.0,
     "max_pool_kernel": [
-      10,
-      10
+      2,
+      2
     ],
     "network_input_shape": [
       1,
+      1,
+      24,
+      32
+    ],
+    "resize": {
+      "mode": "nearest",
+      "order": "before_invalid_replacement_and_inverse_depth",
+      "size": [
+        48,
+        64
+      ]
+    },
+    "training_render_shape": [
+      1,
+      "frames",
       1,
       48,
       64
     ]
   },
-  "exported_at": "2026-08-31T09:57:17.722698+00:00",
+  "exported_at": "2026-09-10T07:54:12.231111+00:00",
   "files": {
-    "depth2cost_adjustment_cnn.onnx": "f8dea8fd1db6d3af942a6e2710845bb0746709cee97b114afed9347fc23f1338",
-    "depth2cost_adjustment_mlp.onnx": "289cabdf9bc4ac608bd80b2dbeb254c6e0211a19ec35868354821999e7c2b4cb",
-    "depth2cost_cnn.onnx": "70cfad95d5daf5e38ae5e520eca234140efa2aef6f7faf3f01fe496ad3ff1098",
-    "depth2cost_mlp.onnx": "a5ffefdea676631a874ce0602ecfd20cb055800c8511b0a0d6eb47b4110bd3b0",
-    "depth2cost_temporal.onnx": "1e8be4296c483008ee1226837a5801e84d57ed2763442136b03c74a046052ec7"
+    "depth2cost_adjustment_mlp.onnx": "45538c5a0d9ef2d46f7e10de71177b8cb5c4fbbb57683afeb4c8c1946135b772",
+    "depth2cost_encoder.onnx": "b2fc815b2fbae144f11689859feb59718f7b93c8881ea5afa2981565884597a1",
+    "depth2cost_mlp.onnx": "ac1ce26abdc4a20dac9cb5490c0875f39b32de9c860544fabd3f6b4f868878dd"
   },
-  "frame_temporal_encoder": {
-    "causal": true,
-    "file": "depth2cost_temporal.onnx",
+  "shared_frame_temporal_encoder": {
+    "causal": false,
+    "cost_query_inputs": [
+      "scene_keys",
+      "scene_values",
+      "waypoint"
+    ],
+    "file": "depth2cost_encoder.onnx",
     "frame_context": [
       "body_rotation_column_2_x",
       "body_rotation_column_2_y",
       "body_rotation_column_2_z",
-      "horizon_velocity_x",
-      "horizon_velocity_y",
-      "horizon_velocity_z"
+      "relative_position_to_frame_5_x",
+      "relative_position_to_frame_5_y",
+      "relative_position_to_frame_5_z",
+      "world_yaw_radians"
+    ],
+    "frame_context_shape": [
+      "batch",
+      5,
+      7
     ],
     "input_names": [
-      "scene_features",
+      "raw_depth",
       "frame_context"
     ],
-    "output_name": "enhanced_scene_features",
-    "residual": true,
-    "sequence_order": "oldest_to_newest"
+    "interface": "depth_state_sequence_vit_kv_encoder",
+    "output_names": [
+      "scene_keys",
+      "scene_values"
+    ],
+    "query_frame_count": 1,
+    "query_frame_indices": [
+      4
+    ],
+    "raw_depth_shape": [
+      "batch",
+      5,
+      1,
+      480,
+      640
+    ],
+    "residual": false,
+    "scene_kv_shape": [
+      "batch",
+      "1*tokens_per_frame",
+      256
+    ],
+    "shared_by": [
+      "cost_query",
+      "waypoint_adjustment_query"
+    ]
+  },
+  "temporal_window": {
+    "context_frame_count": 5,
+    "deployment_overlap_threshold": 0.85,
+    "deployment_sampling": "latest_keyframe_fov_overlap",
+    "deployment_sequence": [
+      "five_keyframes"
+    ],
+    "encoder_execution": "on_keyframe_insertion_with_kv_cache",
+    "deployment_startup": "repeat_current_frame",
+    "query_frames": [
+      4
+    ],
+    "size": 5,
+    "tokens_per_frame": 48,
+    "training_sampling": "random_chronological_frames"
   },
   "waypoint_adjustment": {
     "collision_scope": "original_waypoint_inside_collision_query_radius",
-    "feature_encoder": "depth2cost_adjustment_cnn.onnx",
+    "feature_encoder": "depth2cost_encoder.onnx",
+    "feature_source": "shared_temporal_scene_kv",
     "output_dim": 3,
     "output_frame": "horizon",
     "output_name": "waypoint_delta",
@@ -114,6 +199,9 @@
     "horizon_waypoint_x",
     "horizon_waypoint_y",
     "horizon_waypoint_z",
+    "horizon_waypoint_velocity_x",
+    "horizon_waypoint_velocity_y",
+    "horizon_waypoint_velocity_z",
     "collision_rq"
   ]
 }

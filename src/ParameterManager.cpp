@@ -103,20 +103,20 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "tau_fit_max_apply_rate", con.tauFitMaxApplyRate,
               2.0);
 
-    ReadParam(nodeHandle, "depth_cost_cnn_onnx", con.depthCostCnnPath,
+    ReadParam(nodeHandle, "depth_cost_encoder_onnx", con.depthCostEncoderPath,
               std::string());
     ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,
               std::string());
-    ReadParam(nodeHandle, "depth_cost_adjustment_cnn_onnx",
-              con.depthCostAdjustmentCnnPath, std::string());
     ReadParam(nodeHandle, "depth_cost_adjustment_mlp_onnx",
               con.depthCostAdjustmentMlpPath, std::string());
-    ReadParam(nodeHandle, "depth_cost_temporal_onnx",
-              con.depthCostTemporalPath, std::string());
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
-    ReadParam(nodeHandle, "depth_cost_max_keyframes",
-              con.depthCostMaxKeyframes, 8);
+    ReadParam(nodeHandle, "depth_cost_fov_y_half_tan",
+              con.depthCostFovYHalfTan, 0.75);
+    ReadParam(nodeHandle, "depth_cost_fov_max_depth", con.depthCostFovMaxDepth,
+              24.0);
+    ReadParam(nodeHandle, "depth_cost_keyframe_overlap_threshold",
+              con.depthCostKeyframeOverlapThreshold, 0.85);
     ReadParam(nodeHandle, "depth_cost_speed_mtp", con.depthCostSpeedMtp, 2.0);
     ReadParam(nodeHandle, "collision_rq", con.collisionRq, 1.0);
     ReadParam(nodeHandle, "enable_waypoint_adjustment",

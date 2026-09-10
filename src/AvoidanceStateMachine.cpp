@@ -12,14 +12,14 @@
 
 namespace {
 constexpr std::size_t kMpcStateDim = 9;
-constexpr std::size_t kCollisionCostCoeffDim = 22;
+constexpr std::size_t kCollisionCostCoeffDim = 28;
 }
 
 AvoidanceStateMachine::AvoidanceStateMachine(
     const rclcpp::Node::SharedPtr &nodeHandle)
     : mNodeHandle(nodeHandle), mbIsReceiveOdom(false), mTakeoffLandTime(0.0),
       mTakeoffLandZ(0.0), mStatueQuad(0), mStateProcess(INIT),
-      mDepthMaxFrames(8), mCogFilter(10, 0.8), mParamTauFitEnable(false),
+      mCogFilter(10, 0.8), mParamTauFitEnable(false),
       mLastTauStatusTime(-1.0), mLastTauLogTime(-1.0),
       mLastTauReady{{false, false, false}}, mVecStateQuad(kMpcStateDim),
       mTimePos(0.0), mQuat(Eigen::Quaterniond::Identity()),
@@ -110,13 +110,6 @@ void AvoidanceStateMachine::SetupMPC() {
     mParamSlowDownKp = Param::GetConParam().slowDownKp;
     mParamSlowDownKd = Param::GetConParam().slowDownKd;
 
-    mDepthMaxFrames = static_cast<std::size_t>(
-        std::max(1, con.depthCostMaxKeyframes));
-    RCLCPP_INFO(
-        mNodeHandle->get_logger(),
-        "\033[95m[MPC]\033[0m Depth temporal frame window: max %zu.",
-        mDepthMaxFrames);
-
     mAppliedTaus = con.taus;
     OnlineTauEstimator::Config tauConfig;
     tauConfig.enabled = con.tauFitEnable;
@@ -137,11 +130,13 @@ void AvoidanceStateMachine::SetupMPC() {
                 mParamTauFitEnable ? "enabled" : "disabled");
 
     if (!mDepthCostInference.Initialize(
-            con.depthCostCnnPath, con.depthCostMlpPath,
-            con.depthCostAdjustmentCnnPath,
+            con.depthCostEncoderPath, con.depthCostMlpPath,
             con.depthCostAdjustmentMlpPath,
-            con.depthCostTemporalPath,
-            con.depthCostFovXHalfTan, con.depthCostSpeedMtp,
+            Param::GetperceptionParam().Tbc,
+            con.depthCostFovXHalfTan, con.depthCostFovYHalfTan,
+            con.depthCostFovMaxDepth,
+            con.depthCostKeyframeOverlapThreshold,
+            con.depthCostSpeedMtp,
             con.collisionRq, con.enableWaypointAdjustment,
             con.depthCostIntraOpThreads)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
@@ -153,7 +148,7 @@ void AvoidanceStateMachine::SetupMPC() {
                 con.enableWaypointAdjustment ? "enabled" : "disabled");
     RCLCPP_INFO(mNodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Frame temporal encoder ONNX is %s.",
-                con.depthCostTemporalPath.empty() ? "disabled" : "enabled");
+                "enabled");
 }
 void AvoidanceStateMachine::SetupROS() {
     using std::placeholders::_1;
@@ -259,71 +254,41 @@ void AvoidanceStateMachine::DepthCallback(
     const cv::Mat &depthImage = cvImage->image;
 
     Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
-    Eigen::Vector3d velocity = Eigen::Vector3d::Zero();
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
         Twb.block<3, 1>(0, 3) = mPos;
-        velocity = mVel;
-    }
-
-    std::vector<float> costSceneFeatures;
-    std::vector<float> adjustmentSceneFeatures;
-    if (!mDepthCostInference.ExtractSceneFeatures(
-            depthImage, costSceneFeatures, adjustmentSceneFeatures)) {
-        RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Depth CNN inference failed.");
-        return;
     }
 
     {
         std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
-        std::vector<DepthFeatureFrame> proposedFrames = mDepthFrames;
-        if (proposedFrames.size() >= mDepthMaxFrames) {
-            proposedFrames.erase(proposedFrames.begin());
-        }
-        DepthFeatureFrame frame;
-        frame.rawCostSceneFeatures = std::move(costSceneFeatures);
-        frame.costSceneFeatures = frame.rawCostSceneFeatures;
-        frame.adjustmentSceneFeatures = std::move(adjustmentSceneFeatures);
-        frame.temporalContext.resize(6);
-        const Eigen::Matrix3d rotation = Twb.block<3, 3>(0, 0);
-        const Eigen::Vector3d velocityHorizon =
-            DepthCostInference::MakeHorizonRotation(Twb).transpose() * velocity;
-        frame.temporalContext[0] = static_cast<float>(rotation(0, 2));
-        frame.temporalContext[1] = static_cast<float>(rotation(1, 2));
-        frame.temporalContext[2] = static_cast<float>(rotation(2, 2));
-        frame.temporalContext[3] = static_cast<float>(velocityHorizon.x());
-        frame.temporalContext[4] = static_cast<float>(velocityHorizon.y());
-        frame.temporalContext[5] = static_cast<float>(velocityHorizon.z());
-        frame.Twb = Twb;
-        frame.stamp = msg->header.stamp;
-        proposedFrames.push_back(std::move(frame));
-        std::vector<std::vector<float>> rawCostSceneFeatures;
-        std::vector<std::vector<float>> temporalContexts;
-        rawCostSceneFeatures.reserve(proposedFrames.size());
-        temporalContexts.reserve(proposedFrames.size());
-        for (const auto &temporalFrame : proposedFrames) {
-            rawCostSceneFeatures.push_back(temporalFrame.rawCostSceneFeatures);
-            temporalContexts.push_back(temporalFrame.temporalContext);
-        }
-        std::vector<std::vector<float>> enhancedCostSceneFeatures;
-        if (!mDepthCostInference.EnhanceCostSceneFeatures(
-                rawCostSceneFeatures, temporalContexts,
-                enhancedCostSceneFeatures) ||
-            enhancedCostSceneFeatures.size() != proposedFrames.size()) {
-            RCLCPP_ERROR(mNodeHandle->get_logger(),
-                         "\033[95m[MPC]\033[0m Depth temporal feature inference failed.");
+        std::vector<float> sceneKeys;
+        std::vector<float> sceneValues;
+        Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
+        if (!mDepthCostInference.ExtractTemporalFeatures(
+                depthImage, Twb, sceneKeys, sceneValues, sceneTwb)) {
+            if (mDepthCostInference.HasFullTemporalWindow()) {
+                RCLCPP_ERROR(
+                    mNodeHandle->get_logger(),
+                    "\033[95m[MPC]\033[0m Depth ViT KV inference failed.");
+            } else {
+                RCLCPP_DEBUG(
+                    mNodeHandle->get_logger(),
+                    "\033[95m[MPC]\033[0m Warming up depth ViT window: "
+                    "waypoint query disabled until 5 frames are available.");
+            }
             return;
         }
-        for (std::size_t i = 0; i < proposedFrames.size(); ++i) {
-            proposedFrames[i].costSceneFeatures =
-                std::move(enhancedCostSceneFeatures[i]);
-        }
-        mDepthFrames = std::move(proposedFrames);
+
+        DepthFeatureFrame frame;
+        frame.sceneKeys = std::move(sceneKeys);
+        frame.sceneValues = std::move(sceneValues);
+        frame.sceneTwb = sceneTwb;
+        frame.stamp = msg->header.stamp;
+        mDepthFrames.clear();
+        mDepthFrames.push_back(std::move(frame));
         RCLCPP_DEBUG(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Added depth temporal frame %zu/%zu.",
-                     mDepthFrames.size(), mDepthMaxFrames);
+                     "\033[95m[MPC]\033[0m Updated 5-frame depth ViT KV window.");
     }
 }
 void AvoidanceStateMachine::GlobalGoalCallback(
@@ -389,11 +354,11 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
 
     std::vector<std::vector<double>> adjustedRefPath;
     if (!mDepthCostInference.QueryWithFeature(
-            depthFrame.costSceneFeatures,
-            depthFrame.adjustmentSceneFeatures, depthFrame.Twb,
+            depthFrame.sceneKeys, depthFrame.sceneValues,
+            depthFrame.sceneTwb,
             mRefPath, adjustedRefPath, coefficients)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Collision-cost MLP inference failed for latest temporal frame.");
+                     "\033[95m[MPC]\033[0m Collision-cost ViT query failed for latest frame window.");
         return false;
     }
     const std::size_t expectedCoefficientCount =
@@ -491,6 +456,15 @@ void AvoidanceStateMachine::Step() {
                         "\033[95m[MPC]\033[0m Reach target height, start task.");
             mStateProcess = TASK;
             rclcpp::sleep_for(std::chrono::seconds(1));
+            // Depth callbacks run continuously during INIT/WAIT/TAKEOFF.  The
+            // temporal encoder must start the task with the same zero hidden
+            // state used at the beginning of a training sequence; otherwise
+            // takeoff/ground frames leak into the first task prediction.
+            {
+                std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
+                mDepthFrames.clear();
+                mDepthCostInference.ResetTemporalState();
+            }
         }
         break;
     }

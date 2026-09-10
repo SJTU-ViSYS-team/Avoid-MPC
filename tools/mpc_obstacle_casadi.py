@@ -16,11 +16,15 @@ Q_UPPER_TRIANGLE = tuple(
     for row in range(len(COST_STATE_NAMES))
     for col in range(row, len(COST_STATE_NAMES))
 )
-COST_COEFF_NAMES = tuple(
+Q_COEFF_NAMES = tuple(
     f"Q_{COST_STATE_NAMES[row]}_{COST_STATE_NAMES[col]}"
     for row, col in Q_UPPER_TRIANGLE
-) + ("B",)
+)
+LINEAR_COEFF_NAMES = tuple(f"g_{name}" for name in COST_STATE_NAMES)
+COST_COEFF_NAMES = Q_COEFF_NAMES + LINEAR_COEFF_NAMES + ("B",)
 COST_COEFF_DIM = len(COST_COEFF_NAMES)
+Q_COEFF_DIM = len(Q_COEFF_NAMES)
+LINEAR_COEFF_DIM = len(LINEAR_COEFF_NAMES)
 
 
 class high_lvl_mpc:
@@ -32,6 +36,10 @@ class high_lvl_mpc:
         self._dt = dt
         self._N = int(self._T / self._dt)
         self._gz = 9.81
+        # Keep the obstacle penalty strongest at the first predicted step and
+        # decay it smoothly over the prediction horizon.  With this normalized
+        # rate the final step has approximately exp(-1) of the initial weight.
+        self._collision_cost_decay = 5.0 / self._N
 
         # state: px, py, pz, vx, vy, vz, ax, ay, az
         self._s_dim = 9
@@ -134,7 +142,10 @@ class high_lvl_mpc:
             predicted_collision_cost = self.eval_collision_cost(
                 X[0:3, k + 1] - x_target[0:3], X[3:6, k + 1], coeff
             )
-            cost_collision_k = self.collision_cost_weight * predicted_collision_cost
+            collision_step_weight = self.collision_cost_weight * ca.exp(
+                -self._collision_cost_decay * k
+            )
+            cost_collision_k = collision_step_weight * predicted_collision_cost
 
             delta_u_k = U[:, k] - [0, 0, self._gz]
             cost_u_k = delta_u_k.T @ self._Q_u @ delta_u_k
@@ -155,7 +166,7 @@ class high_lvl_mpc:
             "verbose": False,
             "ipopt.tol": 1e-4,
             "ipopt.acceptable_tol": 1e-8,
-            "ipopt.max_iter": 50,
+            "ipopt.max_iter": 100,
             "ipopt.warm_start_init_point": "yes",
             "ipopt.print_level": 0,
             "print_time": False,
@@ -163,12 +174,15 @@ class high_lvl_mpc:
         self.solver = ca.nlpsol("solver", "ipopt", self.nlp_dict, self.ipopt_options)
 
     def eval_collision_cost(self, position, velocity, coeff):
-        """Evaluate x.T @ Q @ x + B with packed upper-triangular Q."""
+        """Evaluate x.T @ Q @ x + g.T @ x + B."""
         state = ca.vertcat(position, velocity)
         cost = coeff[-1]
         for index, (row, col) in enumerate(Q_UPPER_TRIANGLE):
             multiplier = 1 if row == col else 2
             cost += multiplier * coeff[index] * state[row] * state[col]
+        cost += ca.dot(
+            coeff[Q_COEFF_DIM : Q_COEFF_DIM + LINEAR_COEFF_DIM], state
+        )
         return cost
 
     def GenenateSoDescription(self):
@@ -197,9 +211,13 @@ class high_lvl_mpc:
                     "cost_coeff_names": list(COST_COEFF_NAMES),
                     "hard_constraint": None,
                     "stage_cost": (
-                        "collision_cost_weight * "
-                        "([position-reference_waypoint, velocity]^T Q "
-                        "[position-reference_waypoint, velocity] + B)"
+                        "collision_cost_weight * exp(-k/(N-1)) * "
+                        "(x^T Q x + g^T x + B), where "
+                        "x=[position-reference_waypoint, velocity]"
+                    ),
+                    "collision_cost_weight_schedule": (
+                        "collision_cost_weight * exp(-k/(N-1)); "
+                        "k=0..N-1"
                     ),
                 },
                 f,

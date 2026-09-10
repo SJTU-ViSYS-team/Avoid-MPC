@@ -92,6 +92,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_depth_cost_inference
     test/test_depth_cost_inference.cpp
     src/DepthCostInference.cpp
+    src/DepthFov.cpp
   )
   target_include_directories(test_depth_cost_inference PRIVATE
     include
