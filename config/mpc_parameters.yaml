@@ -2,7 +2,7 @@ avoid_mpc:
   ros__parameters:
     mpc_T: 0.5
     mpc_dt: 0.033
-    mpc_max_iter: 2
+    mpc_max_iter: 1
     use_drag_coefficient: 0
 
     goal_p_x: 50.0
@@ -30,7 +30,7 @@ avoid_mpc:
     u_a_z: 0.3
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 80.0
+    collision_cost_weight: 15.0
 
     tau_a_x: 6.0
     tau_a_y: 6.0
@@ -84,7 +84,7 @@ avoid_mpc:
     depth_cost_fov_max_depth: 24.0
     # Add a keyframe when the latest keyframe covers less than this fraction
     # of the current frame's FOV volume. Must stay below 0.90.
-    depth_cost_keyframe_overlap_threshold: 0.8
+    depth_cost_keyframe_overlap_threshold: 0.9
     depth_cost_speed_mtp: 2.0
     enable_waypoint_adjustment: true
     # Two threads gives lower latency without monopolizing the ROS executor.

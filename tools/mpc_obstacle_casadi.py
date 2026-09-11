@@ -39,7 +39,7 @@ class high_lvl_mpc:
         # Keep the obstacle penalty strongest at the first predicted step and
         # decay it smoothly over the prediction horizon.  With this normalized
         # rate the final step has approximately exp(-1) of the initial weight.
-        self._collision_cost_decay = 5.0 / self._N
+        self._collision_cost_decay = 1.0 / self._N
 
         # state: px, py, pz, vx, vy, vz, ax, ay, az
         self._s_dim = 9
