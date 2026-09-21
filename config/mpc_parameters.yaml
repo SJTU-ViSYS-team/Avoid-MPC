@@ -30,7 +30,7 @@ avoid_mpc:
     u_a_z: 0.3
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 15.0
+    collision_cost_weight: 25.0
 
     tau_a_x: 6.0
     tau_a_y: 6.0
@@ -40,9 +40,9 @@ avoid_mpc:
     gain_a_y: 0.999999
     gain_a_z: 0.999999
 
-    speed: 6.0
+    speed: 8.0
     # Must match the collision-cost model training configuration.
-    collision_rq: 0.6
+    collision_rq: 0.8
 
     a_min_z: 5.0
     a_max_z: 15.0

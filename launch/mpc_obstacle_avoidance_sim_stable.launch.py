@@ -5,7 +5,7 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
-DEFAULT_STABLE_MODEL_DIR = "/home/zlz/depth2cost/exps/keyframe/run32/"
+DEFAULT_STABLE_MODEL_DIR = "/home/zlz/depth2cost/exps/vit_waypoint_attention/run24/"
 
 
 def generate_launch_description():
