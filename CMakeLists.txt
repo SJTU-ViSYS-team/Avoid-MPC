@@ -64,6 +64,10 @@ install(TARGETS mpc_obstacle_avoidance_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
+install(PROGRAMS tools/isaac_arena_bridge.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 install(DIRECTORY config launch so models
   DESTINATION share/${PROJECT_NAME}
   OPTIONAL
@@ -71,6 +75,12 @@ install(DIRECTORY config launch so models
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_test(test_isaac_arena_bridge
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/test/test_isaac_arena_bridge.py"
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+    TIMEOUT 30
+    ENV ROS_DOMAIN_ID=48
+  )
   ament_add_gtest(test_online_tau_estimator
     test/test_online_tau_estimator.cpp
     src/OnlineTauEstimator.cpp

@@ -1,0 +1,11 @@
+# Camera-only override for the DiffLab depth2cost run28 evaluation variant.
+# Native 64x48 metric depth is sent directly to the encoder without resizing.
+avoid_mpc:
+  ros__parameters:
+    T_b_c: [0.0, 0.0, 1.0, 0.0,
+            -1.0, 0.0, 0.0, 0.0,
+            0.0, -1.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0]
+    depth_cost_fov_x_half_tan: 1.0
+    depth_cost_fov_y_half_tan: 0.75
+    depth_cost_fov_max_depth: 24.0

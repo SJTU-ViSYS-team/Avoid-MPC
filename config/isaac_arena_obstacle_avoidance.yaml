@@ -1,0 +1,9 @@
+task_name: obstacle_avoidance
+test_count: 5
+num_envs: 5
+timeout: 120.0
+comment: avoid_mpc_isaac
+save_base: /home/zlz/avoid-mpc-ws/src/avoid_mpc/data/isaac_arena
+workspace_path: /home/zlz/avoid-mpc-ws
+package_name: avoid_mpc
+launch_file: mpc_obstacle_avoidance_isaac.launch.py

@@ -1,5 +1,5 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention/run24/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention/run28/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -77,8 +77,8 @@
       1,
       "frames",
       1,
-      480,
-      640
+      48,
+      64
     ],
     "input_units": "meters",
     "invalid_depth_replacement": 24.0,
@@ -94,14 +94,7 @@
       24,
       32
     ],
-    "resize": {
-      "mode": "nearest",
-      "order": "before_invalid_replacement_and_inverse_depth",
-      "size": [
-        48,
-        64
-      ]
-    },
+    "resize": null,
     "training_render_shape": [
       1,
       "frames",
@@ -110,11 +103,11 @@
       64
     ]
   },
-  "exported_at": "2026-09-10T07:54:12.231111+00:00",
+  "exported_at": "2026-09-24T08:08:39.650258+00:00",
   "files": {
-    "depth2cost_adjustment_mlp.onnx": "45538c5a0d9ef2d46f7e10de71177b8cb5c4fbbb57683afeb4c8c1946135b772",
-    "depth2cost_encoder.onnx": "b2fc815b2fbae144f11689859feb59718f7b93c8881ea5afa2981565884597a1",
-    "depth2cost_mlp.onnx": "ac1ce26abdc4a20dac9cb5490c0875f39b32de9c860544fabd3f6b4f868878dd"
+    "depth2cost_adjustment_mlp.onnx": "4b8d9f097c308cafdf0e5db2f1cf68a8832202ecc0f161a1f203955831ea1977",
+    "depth2cost_encoder.onnx": "6e2296b72833be39ad70543270811a4fa46d1520c044cf195e6408ca8cf59385",
+    "depth2cost_mlp.onnx": "f6c70728e317706c82e57b90b39cd12d55a6e461f1e29c7b18bd3747a7bce3f9"
   },
   "shared_frame_temporal_encoder": {
     "causal": false,
@@ -155,8 +148,8 @@
       "batch",
       5,
       1,
-      480,
-      640
+      48,
+      64
     ],
     "residual": false,
     "scene_kv_shape": [
@@ -173,11 +166,13 @@
     "context_frame_count": 5,
     "deployment_overlap_threshold": 0.85,
     "deployment_sampling": "latest_keyframe_fov_overlap",
+    "deployment_keyframe_queue_size": 10,
+    "deployment_keyframe_indices_newest_first": [0, 2, 4, 6, 9],
     "deployment_sequence": [
-      "five_keyframes"
+      "keyframe_9", "keyframe_6", "keyframe_4", "keyframe_2", "keyframe_0"
     ],
-    "encoder_execution": "on_keyframe_insertion_with_kv_cache",
     "deployment_startup": "repeat_current_frame",
+    "encoder_execution": "on_keyframe_insertion_with_kv_cache",
     "query_frames": [
       4
     ],

@@ -21,7 +21,10 @@ def generate_launch_description():
     tau_fit_enable = LaunchConfiguration("tau_fit_enable")
 
     avoid_share = FindPackageShare("avoid_mpc")
-    mpc_params = PathJoinSubstitution([avoid_share, "config", "mpc_parameters.yaml"])
+    default_mpc_params = PathJoinSubstitution(
+        [avoid_share, "config", "mpc_parameters.yaml"]
+    )
+    mpc_params = LaunchConfiguration("mpc_params")
     bfctrl_params = PathJoinSubstitution([avoid_share, "config", "bfctrl_config.yaml"])
     rviz_config = PathJoinSubstitution(
         [avoid_share, "config", "rviz_obstacle_sim.rviz"]
@@ -33,6 +36,7 @@ def generate_launch_description():
             DeclareLaunchArgument("publish_clock", default_value="false"),
             DeclareLaunchArgument("visualize", default_value="false"),
             DeclareLaunchArgument("mpc_so"),
+            DeclareLaunchArgument("mpc_params", default_value=default_mpc_params),
             DeclareLaunchArgument("depth_cost_encoder_onnx"),
             DeclareLaunchArgument("depth_cost_mlp_onnx"),
             DeclareLaunchArgument("depth_cost_adjustment_mlp_onnx"),

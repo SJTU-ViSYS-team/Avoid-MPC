@@ -4,7 +4,6 @@
 #include <stdexcept>
 
 namespace {
-constexpr double kMinPositionZ = 0.5;
 constexpr std::size_t kCollisionCostCoeffDim = 28;
 constexpr std::size_t kExpectedWeightsDim = 22;
 }
@@ -36,7 +35,6 @@ ObstacleAvoidanceMPC::ObstacleAvoidanceMPC(double T, double dt,
     std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ};
     std::vector<double> xMin = std::vector<double>(mDimX, -casadi::inf);
     std::vector<double> xMax = std::vector<double>(mDimX, casadi::inf);
-    xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
     mNlpW0 = quadS0;
@@ -88,7 +86,6 @@ void ObstacleAvoidanceMPC::SetDroneAccelLimits(const double aMinZ,
     std::vector<double> uMax = {aMaxXy, aMaxXy, aMaxZ};
     std::vector<double> xMin = std::vector<double>(mDimX, -casadi::inf);
     std::vector<double> xMax = std::vector<double>(mDimX, casadi::inf);
-    xMin[2] = kMinPositionZ;
     std::vector<double> gMin = std::vector<double>(mDimX, 0);
     std::vector<double> gMax = std::vector<double>(mDimX, 0);
     mLbw = xMin;

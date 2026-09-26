@@ -173,7 +173,7 @@ void AvoidanceStateMachine::SetupROS() {
         "/bfctrl/local_odom", status_qos,
         std::bind(&AvoidanceStateMachine::OdomCallback, this, _1));
     mSubIMU = mNodeHandle->create_subscription<sensor_msgs::msg::Imu>(
-        "/mavros/imu/data", rclcpp::QoS(50),
+        "/mavros/imu/data", rclcpp::QoS(50).best_effort(),
         std::bind(&AvoidanceStateMachine::IMUCallback, this, _1));
     mSubGlobalGoal =
         mNodeHandle->create_subscription<geometry_msgs::msg::PointStamped>(
@@ -275,7 +275,7 @@ void AvoidanceStateMachine::DepthCallback(
                 RCLCPP_DEBUG(
                     mNodeHandle->get_logger(),
                     "\033[95m[MPC]\033[0m Warming up depth ViT window: "
-                    "waypoint query disabled until 5 frames are available.");
+                    "waypoint query disabled until 10 keyframes are available.");
             }
             return;
         }
@@ -288,7 +288,8 @@ void AvoidanceStateMachine::DepthCallback(
         mDepthFrames.clear();
         mDepthFrames.push_back(std::move(frame));
         RCLCPP_DEBUG(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Updated 5-frame depth ViT KV window.");
+                     "\033[95m[MPC]\033[0m Updated depth ViT KV window "
+                     "from keyframe ages [0, 2, 4, 6, 9].");
     }
 }
 void AvoidanceStateMachine::GlobalGoalCallback(

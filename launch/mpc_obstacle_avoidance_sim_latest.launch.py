@@ -22,10 +22,14 @@ def generate_launch_description():
     default_mpc_so = PathJoinSubstitution(
         [avoid_share, "so", "mpc_collision_cost_v1.so"]
     )
+    latest_mpc_params = PathJoinSubstitution(
+        [avoid_share, "config", "mpc_parameters_latest.yaml"]
+    )
 
     return LaunchDescription(
         [
             DeclareLaunchArgument("mpc_so", default_value=default_mpc_so),
+            DeclareLaunchArgument("mpc_params", default_value=latest_mpc_params),
             DeclareLaunchArgument(
                 "depth_cost_encoder_onnx", default_value=latest_encoder
             ),
@@ -38,6 +42,7 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(common_launch),
                 launch_arguments={
                     "mpc_so": LaunchConfiguration("mpc_so"),
+                    "mpc_params": LaunchConfiguration("mpc_params"),
                     "depth_cost_encoder_onnx": LaunchConfiguration(
                         "depth_cost_encoder_onnx"
                     ),
