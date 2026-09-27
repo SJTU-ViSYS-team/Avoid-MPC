@@ -35,6 +35,9 @@ public:
         double slowDownKp;
         double slowDownKd;
 
+        double yawTimeConstant;
+        double yawMinHorizontalSpeed;
+
         bool tauFitEnable;
         double tauFitCommandDelay;
         double tauFitMin;
@@ -53,6 +56,8 @@ public:
         double depthCostFovMaxDepth;
         double depthCostKeyframeOverlapThreshold;
         double depthCostSpeedMtp;
+        double droneRadius;
+        double inflationCoefficient;
         double collisionRq;
         bool enableWaypointAdjustment;
         int depthCostIntraOpThreads;

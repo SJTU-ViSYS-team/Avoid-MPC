@@ -37,7 +37,8 @@ public:
                           const Eigen::Matrix4d &Twb,
                           const std::vector<std::vector<double>> &refPath,
                           std::vector<std::vector<double>> &adjustedRefPath,
-                          std::vector<double> &coefficients);
+                          std::vector<double> &coefficients,
+                          bool outputCostInWorldFrame = true);
     bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
                const std::vector<std::vector<double>> &refPath,
                std::vector<std::vector<double>> &adjustedRefPath,

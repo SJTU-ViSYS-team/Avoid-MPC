@@ -113,9 +113,20 @@ void ObstacleAvoidanceMPC::SetInitialWaypoints(
         if (stateOffset + 2 >= mNlpW0.size()) {
             break;
         }
-        mNlpW0[stateOffset + 0] = waypoints[k][0];
-        mNlpW0[stateOffset + 1] = waypoints[k][1];
-        mNlpW0[stateOffset + 2] = waypoints[k][2];
+        const size_t stateValueCount =
+            std::min(waypoints[k].size(), static_cast<size_t>(mDimX));
+        for (size_t axis = 0; axis < stateValueCount; ++axis) {
+            mNlpW0[stateOffset + axis] = waypoints[k][axis];
+        }
+        if (waypoints[k].size() >= static_cast<size_t>(mDimX) &&
+            stateOffset + static_cast<size_t>(mDimX + mDimU) <=
+                mNlpW0.size()) {
+            const size_t controlOffset =
+                stateOffset + static_cast<size_t>(mDimX);
+            mNlpW0[controlOffset + 0] = waypoints[k][6];
+            mNlpW0[controlOffset + 1] = waypoints[k][7];
+            mNlpW0[controlOffset + 2] = waypoints[k][8] + 9.81;
+        }
     }
 }
 double ObstacleAvoidanceMPC::Solve(

@@ -1,5 +1,5 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention/run28/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run2/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -103,11 +103,11 @@
       64
     ]
   },
-  "exported_at": "2026-09-24T08:08:39.650258+00:00",
+  "exported_at": "2026-09-26T15:17:44.802470+00:00",
   "files": {
-    "depth2cost_adjustment_mlp.onnx": "4b8d9f097c308cafdf0e5db2f1cf68a8832202ecc0f161a1f203955831ea1977",
-    "depth2cost_encoder.onnx": "6e2296b72833be39ad70543270811a4fa46d1520c044cf195e6408ca8cf59385",
-    "depth2cost_mlp.onnx": "f6c70728e317706c82e57b90b39cd12d55a6e461f1e29c7b18bd3747a7bce3f9"
+    "depth2cost_adjustment_mlp.onnx": "d21aeb7d94d193008e6144635aac84398e0f403973441558e0afe5489cf94456",
+    "depth2cost_encoder.onnx": "871e2289944c7ca7ed4da6bbcbd3c0f18b41d00b257b34217673b6394c9e335d",
+    "depth2cost_mlp.onnx": "8f2901a960398835e8ec8dd4bd3479389289d1be00206dafe6722f026f773cee"
   },
   "shared_frame_temporal_encoder": {
     "causal": false,
@@ -166,10 +166,8 @@
     "context_frame_count": 5,
     "deployment_overlap_threshold": 0.85,
     "deployment_sampling": "latest_keyframe_fov_overlap",
-    "deployment_keyframe_queue_size": 10,
-    "deployment_keyframe_indices_newest_first": [0, 2, 4, 6, 9],
     "deployment_sequence": [
-      "keyframe_9", "keyframe_6", "keyframe_4", "keyframe_2", "keyframe_0"
+      "five_keyframes"
     ],
     "deployment_startup": "repeat_current_frame",
     "encoder_execution": "on_keyframe_insertion_with_kv_cache",

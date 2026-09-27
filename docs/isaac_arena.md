@@ -40,12 +40,12 @@ bash tools/start_isaac.sh --num_envs 2 --follow-env 1
 cd /home/zlz/avoid-mpc-ws/src/avoid_mpc
 export PYTHONPATH="/home/zlz/DiffLab:/home/zlz/DiffLab/extensions/diff.lab:/home/zlz/DiffLab/extensions/diff.lab_assets:/home/zlz/DiffLab/extensions/diff.lab_tasks${PYTHONPATH:+:$PYTHONPATH}"
 /home/zlz/miniconda3/envs/env_isaaclab/bin/python tools/isaac_obstacle_sim.py \
-  --headless --num_envs 1 --seed 42
+  --headless --num_envs 1 --seed 42 --obstacle-density 0.10
 ```
 
 此入口加载 DiffLab 的 `DiffLab-Quadcopter-CTBR-Obstacle-Avoidance-Depth2Cost-v0`。该配置继承原始避障任务，仅调整相机及其深度观测格式，保留原场景的飞机、控制参数、障碍物、随机化、接触碰撞和目标到达判据。任务成功平面为 `x=30 m`，ROS MPC 的默认 `goal_x=31 m`，使控制器在穿过成功平面后再制动；地形长度为 `34 m`。每次 Arena 启动桥接器时请求 reset；reset 会先切换到一块新的随机障碍物区域，再同步重置飞机和目标。训练环境的自动 reset 被禁用，终态保持到下一轮；不会把自动开始的下一回合混入同一次评测。该评测配置没有仿真时限或越界终止项。
 
-适配项：输入 CTBR 使用物理单位，增加带重力偏置的 IMU。相机按 run28 训练网格原生渲染 `64×48`，水平/垂直半视场正切为 `1.0/0.75`，轴向最大深度 `24 m`，相机相对机体平移为零、安装俯仰为零。重新导出的 ONNX 直接接收 `64×48`，传输及模型中均没有 resize；保留训练的逆深度变换和 `2×2 MaxPool`。深度以 `32FC1` 米制数据经 zlib 无损压缩传输。原示例的 JPEG 链路不能用于深度避障。
+适配项：输入 CTBR 使用物理单位，增加带重力偏置的 IMU。相机按训练网格原生渲染 `64×48`，水平/垂直半视场正切为 `1.0/0.75`，轴向最大深度 `24 m`，相机相对机体平移为零、标称安装俯仰为 10°。重新导出的 ONNX 直接接收 `64×48`，传输及模型中均没有 resize；保留训练的逆深度变换和 `2×2 MaxPool`。深度以 `32FC1` 米制数据经 zlib 无损压缩传输。原示例的 JPEG 链路不能用于深度避障。
 
 深度传感器挂载到 `Robot/body`，外参直接相对机体 FLU 坐标系应用；ROS 光学坐标轴为右、下、前。Isaac launch 用 `config/isaac_depth2cost_camera.yaml` 同步覆盖 MPC 的 `T_b_c` 和视场参数。不能挂到 USD 自带的 `Robot/camera` 节点再使用同一外参，该节点已有安装旋转，会使深度图侧转。跟随视角只控制观察窗口；深度图仍随真实机体姿态变化。更新后应同时重启仿真和 ROS 控制节点。
 
@@ -100,6 +100,10 @@ launch 可覆盖 `speed`（默认保留最新配置的 `8 m/s`）、`height`、`
 - `merged_metrics.json`：所有轮次的结构化汇总。
 - `merged_report.md`：最终 Markdown 报告，包含成功率、结果分布、平均/最大速度和逐轮明细。
 
+评测完成后，命令行直接打印 `merged_report.md` 的内容和结果目录，不展开打印
+`merged_metrics.json`。
+
 `SUCCESS` 表示所有环境无碰撞穿过 `x=30 m` 平面；`COLLISION` 表示任一环境发生接触碰撞；非有限状态或终点前持续停止记为 `INCOMPLETE`。持续停止指飞机已进入 `BFCTRL_STATUS_CMD`、飞行超过 1 m，随后三轴速度模长连续 3 秒不超过 0.1 m/s。该判据由 Arena 根据 ROS 里程计判断，不依赖 DiffLab 的仿真时限或越界终止项。碰撞优先于结束。Arena 等所有环境进入终态后再等待 2 秒收集消息。终端每轮显示成功率、平均速度和最大速度，最终显示总体环境成功率以及全程平均/最大速度。速度只统计 `/drone_N/bfctrl/statue` 为 `BFCTRL_STATUS_CMD`（COMMAND，值为 4）期间的里程计，并截断进入终态后的样本；多环境中已结束飞机被冻结等待其他环境，其尾段不计入飞行速度。
 
-每轮 reset 都会切换到新的随机障碍物区域；`--seed` 控制场景及随机数序列。比较算法时需保持模型、速度、相机配置、种子和轮数一致。仿真不自动退出，评测结束后可用 Ctrl+C 关闭。
+障碍物数量按 `--obstacle-density × 34 m × 10 m` 四舍五入计算；默认密度为
+`0.10 个/m²`，即每块地形 34 个障碍物，`0` 表示无障碍物。每轮 reset 都会切换到新的随机障碍物区域；`--seed` 控制场景及随机数序列。比较算法时需保持模型、速度、相机配置、障碍物密度、种子和轮数一致。仿真不自动退出，评测结束后可用 Ctrl+C 关闭。

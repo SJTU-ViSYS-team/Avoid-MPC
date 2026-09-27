@@ -109,6 +109,8 @@ void AvoidanceStateMachine::SetupMPC() {
     }
     mParamSlowDownKp = Param::GetConParam().slowDownKp;
     mParamSlowDownKd = Param::GetConParam().slowDownKd;
+    mYawController.Configure(con.yawTimeConstant,
+                             con.yawMinHorizontalSpeed);
 
     mAppliedTaus = con.taus;
     OnlineTauEstimator::Config tauConfig;
@@ -341,7 +343,7 @@ void AvoidanceStateMachine::GetCurStateQuad(double curTime) {
     mVecStateQuad[8] = acc.z();
 }
 bool AvoidanceStateMachine::QueryDepthCostCoefficients(
-    std::vector<double> &coefficients) {
+    std::vector<double> &coefficients, Eigen::Matrix4d &horizonTwb) {
     DepthFeatureFrame depthFrame;
     {
         std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
@@ -354,10 +356,12 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
     }
 
     std::vector<std::vector<double>> adjustedRefPath;
+    // Keep the learned cost in the latest keyframe Horizon frame.  State and
+    // reference conversion below puts every other MPC input in that frame too.
     if (!mDepthCostInference.QueryWithFeature(
             depthFrame.sceneKeys, depthFrame.sceneValues,
             depthFrame.sceneTwb,
-            mRefPath, adjustedRefPath, coefficients)) {
+            mRefPath, adjustedRefPath, coefficients, false)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Collision-cost ViT query failed for latest frame window.");
         return false;
@@ -373,16 +377,27 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
         return false;
     }
     mRefPath = std::move(adjustedRefPath);
-    mHighLvlMpc.SetInitialWaypoints(mRefPath);
+    horizonTwb = depthFrame.sceneTwb;
+    const HorizonFrame horizonFrame(horizonTwb);
+    std::vector<std::vector<double>> horizonRefPath;
+    horizonRefPath.reserve(mRefPath.size());
+    for (const auto &state : mRefPath) {
+        horizonRefPath.push_back(horizonFrame.WorldToHorizonState(state));
+    }
+    mHighLvlMpc.SetInitialWaypoints(horizonRefPath);
     return true;
 }
 
 std::vector<double> AvoidanceStateMachine::GetRefStates(
-    const std::vector<double> &coefficients) {
-    std::vector<double> vecRefStates = mVecStateQuad;
+    const std::vector<double> &coefficients,
+    const HorizonFrame &horizonFrame) {
+    std::vector<double> vecRefStates =
+        horizonFrame.WorldToHorizonState(mVecStateQuad);
     for (int i = 0; i < mMpcN; i++) {
-        vecRefStates.insert(vecRefStates.end(), mRefPath[i].begin(),
-                            mRefPath[i].end());
+        const std::vector<double> horizonReference =
+            horizonFrame.WorldToHorizonState(mRefPath[i]);
+        vecRefStates.insert(vecRefStates.end(), horizonReference.begin(),
+                            horizonReference.end());
     }
     vecRefStates.insert(vecRefStates.end(), coefficients.begin(),
                         coefficients.end());
@@ -396,8 +411,36 @@ std::vector<double> AvoidanceStateMachine::GetRefStates(
     targetdX = std::max(0., targetdX);
     vecTarget[0] += targetdX;
     vecTarget[1] = 0.;
-    vecRefStates.insert(vecRefStates.end(), vecTarget.begin(), vecTarget.end());
+    const std::vector<double> horizonTarget =
+        horizonFrame.WorldToHorizonState(vecTarget);
+    vecRefStates.insert(vecRefStates.end(), horizonTarget.begin(),
+                        horizonTarget.end());
     return vecRefStates;
+}
+
+void AvoidanceStateMachine::TransformMpcResultToWorld(
+    const HorizonFrame &horizonFrame, std::vector<double> &control,
+    std::vector<std::vector<double>> &trajectory) {
+    if (control.size() >= 3) {
+        const Eigen::Vector3d worldControl =
+            horizonFrame.HorizonToWorldVector(
+                Eigen::Vector3d(control[0], control[1], control[2]));
+        control[0] = worldControl.x();
+        control[1] = worldControl.y();
+        control[2] = worldControl.z();
+    }
+    for (auto &stage : trajectory) {
+        stage = horizonFrame.HorizonToWorldState(stage);
+        if (stage.size() >= kMpcStateDim + 3) {
+            const Eigen::Vector3d worldControl =
+                horizonFrame.HorizonToWorldVector(Eigen::Vector3d(
+                    stage[kMpcStateDim], stage[kMpcStateDim + 1],
+                    stage[kMpcStateDim + 2]));
+            stage[kMpcStateDim] = worldControl.x();
+            stage[kMpcStateDim + 1] = worldControl.y();
+            stage[kMpcStateDim + 2] = worldControl.z();
+        }
+    }
 }
 
 void AvoidanceStateMachine::Step() {
@@ -480,12 +523,15 @@ void AvoidanceStateMachine::Step() {
             double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
             std::vector<double> collisionCostCoefficients;
-            if (!QueryDepthCostCoefficients(collisionCostCoefficients)) {
+            Eigen::Matrix4d horizonTwb = Eigen::Matrix4d::Identity();
+            if (!QueryDepthCostCoefficients(collisionCostCoefficients,
+                                            horizonTwb)) {
                 isSafety = false;
                 break;
             }
+            const HorizonFrame horizonFrame(horizonTwb);
             std::vector<double> vecRefStates =
-                GetRefStates(collisionCostCoefficients);
+                GetRefStates(collisionCostCoefficients, horizonFrame);
             const double solveObjective =
                 mHighLvlMpc.Solve(vecRefStates, u, x0Array, iter == 0);
             if (!std::isfinite(solveObjective)) {
@@ -494,6 +540,9 @@ void AvoidanceStateMachine::Step() {
                             "\033[95m[MPC]\033[0m Non-finite collision-cost MPC objective.");
                 break;
             }
+            // The controller and visualization consume world-frame values;
+            // no Horizon-frame solver output escapes this boundary.
+            TransformMpcResultToWorld(horizonFrame, u, x0Array);
             for (int i = 0; i < mMpcN; i++) {
                 mRefPath[i].clear();
                 mRefPath[i].insert(mRefPath[i].end(), x0Array[i].begin(),
@@ -528,13 +577,18 @@ void AvoidanceStateMachine::Step() {
     PublishTauFitStatus(curTime);
 }
 void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
+    Eigen::Vector3d vel;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        vel = mVel;
+    }
     quadrotor_msgs::msg::Command cmdMsg;
     cmdMsg.header.stamp = mNodeHandle->now();
     cmdMsg.mode = quadrotor_msgs::msg::Command::ACCELERATION_MODE;
     cmdMsg.acceleration.x = u[0];
     cmdMsg.acceleration.y = u[1];
     cmdMsg.acceleration.z = u[2];
-    cmdMsg.yaw = 0;
+    cmdMsg.yaw = UpdateVelocityYaw(vel);
     mPubCmd->publish(cmdMsg);
     const double commandTime = rclcpp::Time(cmdMsg.header.stamp).seconds();
     mTauEstimator.SetActive(true, commandTime);
@@ -565,8 +619,21 @@ void AvoidanceStateMachine::PubSlowDownCmd() {
     cmdMsg.acceleration.x = ax;
     cmdMsg.acceleration.y = ay;
     cmdMsg.acceleration.z = az;
-    cmdMsg.yaw = 0;
+    cmdMsg.yaw = UpdateVelocityYaw(vel);
     mPubCmd->publish(cmdMsg);
+}
+double AvoidanceStateMachine::UpdateVelocityYaw(
+    const Eigen::Vector3d &velocity) {
+    Eigen::Quaterniond quat;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        quat = mQuat;
+    }
+    const double currentYaw = std::atan2(
+        2.0 * (quat.w() * quat.z() + quat.x() * quat.y()),
+        1.0 - 2.0 * (quat.y() * quat.y() + quat.z() * quat.z()));
+    return mYawController.Update(currentYaw, velocity.x(), velocity.y(),
+                                 mConDt);
 }
 void AvoidanceStateMachine::UpdateOnlineTau(double curTime) {
     if (!mParamTauFitEnable || mAppliedTaus.size() < 3) {

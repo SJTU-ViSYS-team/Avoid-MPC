@@ -161,6 +161,43 @@ TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
         EXPECT_TRUE(std::isfinite(reference[1]));
         EXPECT_TRUE(std::isfinite(reference[2]));
     }
+
+    Eigen::Matrix4d queryTwb = Eigen::Matrix4d::Identity();
+    queryTwb.block<3, 3>(0, 0) =
+        Eigen::AngleAxisd(0.7, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    queryTwb.block<3, 1>(0, 3) = Eigen::Vector3d(0.3, -0.2, 0.1);
+    std::vector<std::vector<double>> worldAdjustedReferences;
+    std::vector<std::vector<double>> horizonAdjustedReferences;
+    std::vector<double> worldCoefficients;
+    std::vector<double> horizonCoefficients;
+    ASSERT_TRUE(inference.QueryWithFeature(
+        sceneKeys, sceneValues, queryTwb, references,
+        worldAdjustedReferences, worldCoefficients, true));
+    ASSERT_TRUE(inference.QueryWithFeature(
+        sceneKeys, sceneValues, queryTwb, references,
+        horizonAdjustedReferences, horizonCoefficients, false));
+    EXPECT_EQ(worldAdjustedReferences, horizonAdjustedReferences);
+    const Eigen::Matrix3d horizonRotation =
+        DepthCostInference::MakeHorizonRotation(queryTwb);
+    const Eigen::Vector3d deltaWorld(0.4, -0.3, 0.2);
+    const Eigen::Vector3d velocityWorld(1.2, 0.5, -0.1);
+    const Eigen::Vector3d deltaHorizon =
+        horizonRotation.transpose() * deltaWorld;
+    const Eigen::Vector3d velocityHorizon =
+        horizonRotation.transpose() * velocityWorld;
+    for (std::size_t k = 0; k < references.size(); ++k) {
+        const auto worldBegin = worldCoefficients.begin() + k * 28U;
+        const auto horizonBegin = horizonCoefficients.begin() + k * 28U;
+        const std::vector<double> worldCost(worldBegin, worldBegin + 28U);
+        const std::vector<double> horizonCost(horizonBegin,
+                                              horizonBegin + 28U);
+        const double expected =
+            EvaluateCost(horizonCost, deltaHorizon, velocityHorizon);
+        const double actual =
+            EvaluateCost(worldCost, deltaWorld, velocityWorld);
+        EXPECT_NEAR(actual, expected,
+                    1e-8 * std::max(1.0, std::abs(expected)));
+    }
 }
 
 TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {

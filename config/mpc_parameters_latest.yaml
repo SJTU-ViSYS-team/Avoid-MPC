@@ -27,10 +27,10 @@ avoid_mpc:
 
     u_a_x: 0.3
     u_a_y: 0.3
-    u_a_z: 0.3
+    u_a_z: 0.5
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 25.0
+    collision_cost_weight: 10.0
 
     tau_a_x: 8.0
     tau_a_y: 8.0
@@ -41,12 +41,13 @@ avoid_mpc:
     gain_a_z: 0.999999
 
     speed: 8.0
-    # Must match the 、collision-cost model training configuration.
-    collision_rq: 0.8
+    # collision_rq = drone_radius + inflation_coefficient + speed * mpc_dt
+    drone_radius: 0.2
+    inflation_coefficient: 0.1
 
     a_min_z: 5.0
     a_max_z: 15.0
-    a_max_xy: 15.0
+    a_max_xy: 10.0
 
     height: 1.5
     goal_x: 500.0
@@ -62,9 +63,13 @@ avoid_mpc:
     slow_down_kp: 0.3
     slow_down_kd: 0.3
 
+    # First-order velocity-heading yaw response and low-speed hold threshold.
+    yaw_time_constant: 8.0
+    yaw_min_horizontal_speed: 0.1
+
     # Online acceleration-response identification. Keep disabled in the base
     # configuration; simulation launch files explicitly enable it.
-    tau_fit_enable: false
+    tau_fit_enable: true
     tau_fit_command_delay: 0.03
     tau_fit_min: 1.0
     tau_fit_max: 30.0

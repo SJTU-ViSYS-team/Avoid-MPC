@@ -1,0 +1,49 @@
+{
+  "configuration": {
+    "N": 30,
+    "dt": 0.033,
+    "cases": 20,
+    "timing_repeats": 100,
+    "seed": 20260927
+  },
+  "latency_ms": {
+    "casadi_ipopt_median": 3.889077,
+    "casadi_ipopt_p95": 3.9893889999999996,
+    "acados_c_abi_median": 0.12800299999999998,
+    "acados_c_abi_p95": 0.13918755000000002,
+    "acados_internal_plus_update_median": 0.1066975,
+    "median_speedup": 30.382701967922632,
+    "independent_case_casadi_ipopt_median": 3.8952875000000002,
+    "independent_case_acados_c_abi_median": 0.297157,
+    "independent_case_median_speedup": 13.108516710021975
+  },
+  "accuracy": {
+    "max_first_control_abs_error": 1.4973384008243329e-06,
+    "max_control_trajectory_rmse": 2.9672118489942366e-07,
+    "max_state_trajectory_rmse": 1.474890597445271e-07,
+    "max_objective_relative_gap": 2.8706517192696505e-14,
+    "acados_sqp_iterations": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "no_material_regression": true
+  }
+}

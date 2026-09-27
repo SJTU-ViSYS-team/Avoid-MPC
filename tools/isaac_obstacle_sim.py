@@ -8,6 +8,7 @@ simulator stays alive across Arena iterations; each bridge requests a reset.
 import argparse
 import base64
 import json
+import math
 import queue
 import threading
 import time
@@ -21,12 +22,21 @@ def main():
     parser.add_argument("--num_envs", type=int, default=1)
     parser.add_argument("--ws-port", type=int, default=9090)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--obstacle-density", "--obstacle_density",
+        dest="obstacle_density", type=float, default=None,
+        help="Obstacle density in obstacles/m^2 (task default: 0.10)",
+    )
     parser.add_argument("--follow-env", type=int, default=0,
                         help="Environment whose drone the viewport follows (default: 0)")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     if args.num_envs < 1:
         parser.error("--num_envs must be positive")
+    if args.obstacle_density is not None and (
+        not math.isfinite(args.obstacle_density) or args.obstacle_density < 0.0
+    ):
+        parser.error("--obstacle-density must be a finite, non-negative value")
     if not 0 <= args.follow_env < args.num_envs:
         parser.error("--follow-env must be between 0 and --num_envs - 1")
     app = AppLauncher(args).app
@@ -53,6 +63,12 @@ def main():
     cfg.decimation = 1
     cfg.sim.render_interval = 1
     cfg.scene.terrain.terrain_generator.seed = args.seed
+    obstacle_field_cfg = cfg.scene.terrain.terrain_generator.sub_terrains[
+        "obstacle_field"
+    ]
+    if args.obstacle_density is not None:
+        obstacle_field_cfg.obstacle_density = args.obstacle_density
+    obstacle_density = float(obstacle_field_cfg.obstacle_density)
     cfg.scene.hifi_imu = HifiImuCfg(
         prim_path="{ENV_REGEX_NS}/Robot/body", gravity_bias=(0.0, 0.0, 9.81),
         update_period=cfg.sim.dt,
@@ -77,6 +93,7 @@ def main():
                 "protocol": "avoid_mpc_arena_v2",
                 "task": task, "seed": args.seed,
                 "terrain_tiles": request.get("terrain_tiles", []),
+                "obstacle_density_per_m2": obstacle_density,
                 "physics_dt": cfg.sim.dt, "decimation": cfg.decimation,
                 "episode_length_s": cfg.episode_length_s,
                 "camera": {"width": RENDER_WIDTH, "height": RENDER_HEIGHT,
@@ -167,7 +184,11 @@ def main():
                     })
                 last_depth = now
 
-        print(f"[Arena] Ready for bridge on port {args.ws_port}; task={task}, seed={args.seed}", flush=True)
+        print(
+            f"[Arena] Ready for bridge on port {args.ws_port}; task={task}, "
+            f"seed={args.seed}, obstacle_density={obstacle_density:g}/m^2",
+            flush=True,
+        )
         while app.is_running():
             started = time.monotonic()
             stepped = False

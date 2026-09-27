@@ -41,8 +41,9 @@ avoid_mpc:
     gain_a_z: 0.999999
 
     speed: 8.0
-    # Must match the collision-cost model training configuration.
-    collision_rq: 0.6
+    # collision_rq = drone_radius + inflation_coefficient + speed * mpc_dt
+    drone_radius: 0.3
+    inflation_coefficient: 0.5
 
     a_min_z: 5.0
     a_max_z: 15.0
@@ -61,6 +62,10 @@ avoid_mpc:
 
     slow_down_kp: 0.3
     slow_down_kd: 0.3
+
+    # First-order velocity-heading yaw response and low-speed hold threshold.
+    yaw_time_constant: 0.5
+    yaw_min_horizontal_speed: 0.1
 
     # Online acceleration-response identification. Keep disabled in the base
     # configuration; simulation launch files explicitly enable it.

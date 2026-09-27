@@ -11,5 +11,5 @@ source /opt/ros/jazzy/setup.bash
 source "$arena_workspace/install/setup.bash"
 source "$mpc_workspace/install/setup.bash"
 source "$ros_python_env/bin/activate"
-exec python3 "$repo_dir/tools/run_isaac_arena.py" \
+exec python3 -m isaac_arena \
     --workspace "$mpc_workspace" "$@"

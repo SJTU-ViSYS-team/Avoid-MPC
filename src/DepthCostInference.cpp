@@ -1,4 +1,5 @@
 #include "DepthCostInference.h"
+#include "HorizonFrame.h"
 #include "DepthFov.h"
 
 #include <Eigen/Cholesky>
@@ -219,20 +220,7 @@ bool DepthCostInference::IsReady() const {
 
 Eigen::Matrix3d
 DepthCostInference::MakeHorizonRotation(const Eigen::Matrix4d &Twb) {
-    const Eigen::Matrix3d Rwb = Twb.block<3, 3>(0, 0);
-    Eigen::Vector3d fwd = Rwb.col(0);
-    fwd.z() = 0.0;
-    if (fwd.norm() < 1e-6) {
-        fwd = Eigen::Vector3d::UnitX();
-    } else {
-        fwd.normalize();
-    }
-    const Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
-    Eigen::Matrix3d horizonRotation;
-    horizonRotation.col(0) = fwd;
-    horizonRotation.col(1) = up.cross(fwd);
-    horizonRotation.col(2) = up;
-    return horizonRotation;
+    return HorizonFrame::MakeRotation(Twb);
 }
 
 bool DepthCostInference::TransformCostFactorsToWorld(
@@ -548,7 +536,7 @@ bool DepthCostInference::QueryWithFeature(
     const Eigen::Matrix4d &Twb,
     const std::vector<std::vector<double>> &refPath,
     std::vector<std::vector<double>> &adjustedRefPath,
-    std::vector<double> &coefficients) {
+    std::vector<double> &coefficients, bool outputCostInWorldFrame) {
     std::lock_guard<std::mutex> lock(mImpl->inferenceMutex);
     adjustedRefPath.clear();
     coefficients.clear();
@@ -732,15 +720,17 @@ bool DepthCostInference::QueryWithFeature(
                 localFactors[i] = static_cast<double>(
                     mImpl->factorOutput[k * kCoeffDim + i]);
             }
-            std::vector<double> worldCoefficients;
+            std::vector<double> costCoefficients;
+            const Eigen::Matrix4d coefficientFrame =
+                outputCostInWorldFrame ? Twb : Eigen::Matrix4d::Identity();
             if (!TransformCostFactorsToWorld(
-                    localFactors, Twb, worldCoefficients)) {
+                    localFactors, coefficientFrame, costCoefficients)) {
                 std::cerr << "[DepthCostInference] failed to transform "
                              "collision-cost factors for waypoint "
                           << k << std::endl;
                 return false;
             }
-            std::copy(worldCoefficients.begin(), worldCoefficients.end(),
+            std::copy(costCoefficients.begin(), costCoefficients.end(),
                       coefficients.begin() + k * kCoeffDim);
         }
     } catch (const Ort::Exception &e) {

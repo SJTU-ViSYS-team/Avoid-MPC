@@ -39,6 +39,8 @@ add_executable(mpc_obstacle_avoidance_node
   src/ParameterManager.cpp
   src/COGFilter.cpp
   src/OnlineTauEstimator.cpp
+  src/VelocityYawController.cpp
+  src/HorizonFrame.cpp
 )
 
 ament_target_dependencies(mpc_obstacle_avoidance_node
@@ -68,9 +70,14 @@ install(PROGRAMS tools/isaac_arena_bridge.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
+install(FILES include/AvoidMpcAcados.h
+  DESTINATION include/${PROJECT_NAME}
+)
+
 install(DIRECTORY config launch so models
   DESTINATION share/${PROJECT_NAME}
   OPTIONAL
+  PATTERN "*_codegen" EXCLUDE
 )
 
 if(BUILD_TESTING)
@@ -90,6 +97,23 @@ if(BUILD_TESTING)
     ${EIGEN3_INCLUDE_DIR}
   )
 
+  ament_add_gtest(test_velocity_yaw_controller
+    test/test_velocity_yaw_controller.cpp
+    src/VelocityYawController.cpp
+  )
+  target_include_directories(test_velocity_yaw_controller PRIVATE
+    include
+  )
+
+  ament_add_gtest(test_horizon_frame
+    test/test_horizon_frame.cpp
+    src/HorizonFrame.cpp
+  )
+  target_include_directories(test_horizon_frame PRIVATE
+    include
+    ${EIGEN3_INCLUDE_DIR}
+  )
+
   ament_add_gtest(test_depth_fov
     test/test_depth_fov.cpp
     src/DepthFov.cpp
@@ -103,6 +127,7 @@ if(BUILD_TESTING)
     test/test_depth_cost_inference.cpp
     src/DepthCostInference.cpp
     src/DepthFov.cpp
+    src/HorizonFrame.cpp
   )
   target_include_directories(test_depth_cost_inference PRIVATE
     include

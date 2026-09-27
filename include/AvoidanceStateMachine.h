@@ -3,7 +3,9 @@
 #include "COGFilter.h"
 #include "DepthCostInference.h"
 #include "HighLvlMpc.h"
+#include "HorizonFrame.h"
 #include "OnlineTauEstimator.h"
+#include "VelocityYawController.h"
 #include <array>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <Eigen/Geometry>
@@ -53,11 +55,17 @@ private:
     void Step();
     void PubCmd(std::vector<double> &u);
     void PubSlowDownCmd();
+    double UpdateVelocityYaw(const Eigen::Vector3d &velocity);
     void UpdateOnlineTau(double curTime);
     void PublishTauFitStatus(double curTime);
-    bool QueryDepthCostCoefficients(std::vector<double> &coefficients);
+    bool QueryDepthCostCoefficients(std::vector<double> &coefficients,
+                                    Eigen::Matrix4d &horizonTwb);
     std::vector<double> GetRefStates(
-        const std::vector<double> &coefficients);
+        const std::vector<double> &coefficients,
+        const HorizonFrame &horizonFrame);
+    void TransformMpcResultToWorld(const HorizonFrame &horizonFrame,
+                                   std::vector<double> &control,
+                                   std::vector<std::vector<double>> &trajectory);
 
     void PathVisualization(const std::vector<std::vector<double>> &x0Array);
     geometry_msgs::msg::Quaternion GetQuatFromAcc(double accx, double accy,
@@ -81,6 +89,7 @@ private:
     bool mParamOnlyTrustVel;
     double mParamSlowDownKp;
     double mParamSlowDownKd;
+    VelocityYawController mYawController;
 
     double mSpeed;
     double mHeight;

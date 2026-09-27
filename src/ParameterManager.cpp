@@ -87,6 +87,10 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "slow_down_kp", con.slowDownKp, 0.0);
     ReadParam(nodeHandle, "slow_down_kd", con.slowDownKd, 0.0);
 
+    ReadParam(nodeHandle, "yaw_time_constant", con.yawTimeConstant, 0.5);
+    ReadParam(nodeHandle, "yaw_min_horizontal_speed",
+              con.yawMinHorizontalSpeed, 0.1);
+
     ReadParam(nodeHandle, "tau_fit_enable", con.tauFitEnable, false);
     ReadParam(nodeHandle, "tau_fit_command_delay", con.tauFitCommandDelay,
               0.03);
@@ -118,7 +122,11 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "depth_cost_keyframe_overlap_threshold",
               con.depthCostKeyframeOverlapThreshold, 0.85);
     ReadParam(nodeHandle, "depth_cost_speed_mtp", con.depthCostSpeedMtp, 2.0);
-    ReadParam(nodeHandle, "collision_rq", con.collisionRq, 1.0);
+    ReadParam(nodeHandle, "drone_radius", con.droneRadius, 0.3);
+    ReadParam(nodeHandle, "inflation_coefficient",
+              con.inflationCoefficient, 0.5);
+    con.collisionRq =
+        con.droneRadius + con.inflationCoefficient + con.speed * con.dt;
     ReadParam(nodeHandle, "enable_waypoint_adjustment",
               con.enableWaypointAdjustment, true);
     ReadParam(nodeHandle, "depth_cost_intra_op_threads",
@@ -126,6 +134,12 @@ void ParameterManager::SetupConParam(
     RCLCPP_INFO(nodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Read con config file at %s",
                 con.soPath.c_str());
+    RCLCPP_INFO(nodeHandle->get_logger(),
+                "\033[95m[MPC]\033[0m collision_rq=%.3f "
+                "(drone_radius %.3f + inflation_coefficient %.3f + "
+                "speed %.3f * mpc_dt %.3f)",
+                con.collisionRq, con.droneRadius,
+                con.inflationCoefficient, con.speed, con.dt);
 }
 void ParameterManager::SetupTaskParam(
     const rclcpp::Node::SharedPtr &nodeHandle) {

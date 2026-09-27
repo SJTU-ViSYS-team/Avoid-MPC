@@ -5,8 +5,8 @@ The installed ArenaSession leaves rclpy.spin running after printing the report.
 This entry point bounds spinning by the lifetime of the campaign thread.
 """
 
-import json
 import threading
+from pathlib import Path
 
 import rclpy
 from isaac_arena.cli.main import _resolve_config
@@ -36,8 +36,13 @@ def main():
         manager.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-    print(json.dumps(manager.aggregate_metrics, indent=2))
-    print(f"Results: {config.save_path()}")
+    results_path = Path(config.save_path())
+    report_path = results_path / "merged_report.md"
+    try:
+        print(report_path.read_text(encoding="utf-8").rstrip())
+    except OSError as exc:
+        print(f"Unable to read final report {report_path}: {exc}")
+    print(f"Results: {results_path}")
     if interrupted:
         return 130
     return 0 if len(manager.iter_results) == config.test_count else 2
