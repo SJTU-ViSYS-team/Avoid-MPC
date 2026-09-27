@@ -19,7 +19,8 @@ colcon test-result --verbose
 ```
 
 ROS Python 环境需要 `rclpy`、`websocket-client`、`rich`、`textual`、`PyYAML`，并能导入 `isaac_arena` 和 `ros2_difflab_bridge`。
-MPC 仍使用本工程的 CasADi `.so` 和最新三个 ONNX 模型。
+MPC 使用本工程随包部署的 acados `.so` bundle 和最新三个 ONNX 模型；
+控制节点运行时不再依赖 CasADi。
 
 ## 启动仿真
 

@@ -31,7 +31,10 @@ def launch_setup(context):
         task="forward", height=float(value("height")),
         goal_x=float(value("goal_x")), 
         con_dt=0.033, visualize=False, only_trust_vel=False,
-        mpc_so=str(share / "so/mpc_collision_cost_v1.so"),
+        mpc_so=str(
+            share
+            / "so/acados_mpc_collision_cost_v1/libavoid_mpc_acados.so"
+        ),
         depth_cost_encoder_onnx=str(share / "models/depth2cost_encoder.onnx"),
         depth_cost_mlp_onnx=str(share / "models/depth2cost_mlp.onnx"),
         depth_cost_adjustment_mlp_onnx=str(share / "models/depth2cost_adjustment_mlp.onnx"),

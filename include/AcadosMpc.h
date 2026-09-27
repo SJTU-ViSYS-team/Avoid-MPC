@@ -1,0 +1,35 @@
+#ifndef ACADOS_MPC_H
+#define ACADOS_MPC_H
+
+#include <memory>
+#include <string>
+#include <vector>
+
+class AcadosMpc {
+public:
+    AcadosMpc(double horizonTime, double dt, const std::string &libraryPath);
+    ~AcadosMpc();
+
+    AcadosMpc(const AcadosMpc &) = delete;
+    AcadosMpc &operator=(const AcadosMpc &) = delete;
+    AcadosMpc(AcadosMpc &&) noexcept;
+    AcadosMpc &operator=(AcadosMpc &&) noexcept;
+
+    void SetupWeights(const std::vector<double> &weights);
+    void SetupTau(const std::vector<double> &tau);
+    void SetupGains(const std::vector<double> &gains);
+    void SetDroneAccelLimits(double aMinZ, double aMaxZ, double aMaxXy);
+    void SetInitialWaypoints(
+        const std::vector<std::vector<double>> &waypoints);
+
+    double Solve(const std::vector<double> &vecRefStates,
+                 std::vector<double> &u,
+                 std::vector<std::vector<double>> &x0Array,
+                 bool faster = false);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> mImpl;
+};
+
+#endif

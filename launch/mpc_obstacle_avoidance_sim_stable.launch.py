@@ -24,7 +24,12 @@ def generate_launch_description():
         [stable_model_dir, "depth2cost_adjustment_mlp.onnx"]
     )
     default_mpc_so = PathJoinSubstitution(
-        [avoid_share, "so", "mpc_collision_cost_v1.so"]
+        [
+            avoid_share,
+            "so",
+            "acados_mpc_collision_cost_v1",
+            "libavoid_mpc_acados.so",
+        ]
     )
 
     return LaunchDescription(

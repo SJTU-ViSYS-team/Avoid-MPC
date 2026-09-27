@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <fstream>
+#include <future>
 #include <gtest/gtest.h>
 #include <iterator>
 #include <onnxruntime_cxx_api.h>
@@ -198,6 +199,43 @@ TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
         EXPECT_NEAR(actual, expected,
                     1e-8 * std::max(1.0, std::abs(expected)));
     }
+
+    // Encoder and query sessions use disjoint buffers. Exercise them from
+    // separate threads to guard the control-path non-blocking design against
+    // accidental shared-buffer regressions.
+    auto encoderFuture = std::async(std::launch::async, [&] {
+        std::vector<float> concurrentKeys;
+        std::vector<float> concurrentValues;
+        Eigen::Matrix4d concurrentSceneTwb = Eigen::Matrix4d::Identity();
+        for (int capture = 1; capture <= 3; ++capture) {
+            Eigen::Matrix4d captureTwb = Eigen::Matrix4d::Identity();
+            captureTwb(0, 3) = 10.0 * capture;
+            cv::Mat captureDepth(48, 64, CV_32FC1,
+                                 cv::Scalar(capture + 1.0F));
+            if (!inference.ExtractTemporalFeatures(
+                    captureDepth, captureTwb, concurrentKeys,
+                    concurrentValues, concurrentSceneTwb)) {
+                return false;
+            }
+        }
+        return true;
+    });
+    auto queryFuture = std::async(std::launch::async, [&] {
+        for (int iteration = 0; iteration < 10; ++iteration) {
+            std::vector<std::vector<double>> concurrentAdjusted;
+            std::vector<double> concurrentCoefficients;
+            if (!inference.QueryWithFeature(
+                    sceneKeys, sceneValues, queryTwb, references,
+                    concurrentAdjusted, concurrentCoefficients, false) ||
+                concurrentAdjusted.size() != references.size() ||
+                concurrentCoefficients.size() != references.size() * 28U) {
+                return false;
+            }
+        }
+        return true;
+    });
+    EXPECT_TRUE(encoderFuture.get());
+    EXPECT_TRUE(queryFuture.get());
 }
 
 TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
@@ -224,19 +262,23 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
     std::vector<float> sceneKeys, sceneValues;
     Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
 
-    // Compare against a direct encoder call using explicitly chosen capture
-    // IDs, independent of the production queue and sampling implementation.
-    auto expectCaptures = [&](const std::array<int, 5> &captureIds) {
+    // Compare against a direct encoder call using four explicitly selected
+    // keyframes followed by the current frame, independent of the production
+    // queue and sampling implementation.
+    auto expectEncoderInputs = [&](const std::array<int, 4> &keyframeIds,
+                                   double currentX, float currentDepth) {
         constexpr std::size_t pixels = 48U * 64U;
         std::vector<float> depths(5U * pixels);
         std::vector<float> contexts(5U * 7U, 0.0F);
-        for (std::size_t i = 0; i < captureIds.size(); ++i) {
+        for (std::size_t i = 0; i < keyframeIds.size(); ++i) {
             std::fill_n(depths.begin() + i * pixels, pixels,
-                        static_cast<float>(captureIds[i] + 1));
+                        static_cast<float>(keyframeIds[i] + 1));
             contexts[i * 7U + 2U] = 1.0F;
             contexts[i * 7U + 3U] =
-                10.0F * (captureIds[i] - captureIds.back());
+                static_cast<float>(10.0 * keyframeIds[i] - currentX);
         }
+        std::fill_n(depths.begin() + 4U * pixels, pixels, currentDepth);
+        contexts[4U * 7U + 2U] = 1.0F;
         const std::array<int64_t, 5> depthShape = {1, 5, 1, 48, 64};
         const std::array<int64_t, 3> contextShape = {1, 5, 7};
         Ort::Value inputs[] = {
@@ -277,27 +319,27 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
         EXPECT_TRUE(inference.HasFullTemporalWindow());
         EXPECT_TRUE(sceneTwb.isApprox(pose));
         if (capture == 0) {
-            expectCaptures({0, 0, 0, 0, 0});
+            expectEncoderInputs({0, 0, 0, 0}, 0.0, 1.0F);
         } else if (capture == 1) {
-            expectCaptures({0, 0, 0, 0, 1});
+            expectEncoderInputs({0, 0, 0, 0}, 10.0, 2.0F);
         } else if (capture == 9) {
-            expectCaptures({0, 3, 5, 7, 9});
+            expectEncoderInputs({0, 3, 5, 7}, 90.0, 10.0F);
         } else if (capture == 11) {
-            expectCaptures({2, 5, 7, 9, 11});
+            expectEncoderInputs({2, 5, 7, 9}, 110.0, 12.0F);
         }
 
-        // Non-keyframe observations must preserve both cached KV and its pose,
-        // and must not consume an age in the keyframe queue.
-        const auto cachedKeys = sceneKeys;
-        const auto cachedValues = sceneValues;
+        // A non-keyframe observation must become the query frame without
+        // consuming an age in the historical keyframe queue.
         Eigen::Matrix4d nearbyPose = pose;
         nearbyPose(0, 3) += 0.01;
         depth.setTo(23.0F);
         ASSERT_TRUE(inference.ExtractTemporalFeatures(
             depth, nearbyPose, sceneKeys, sceneValues, sceneTwb));
-        EXPECT_EQ(sceneKeys, cachedKeys);
-        EXPECT_EQ(sceneValues, cachedValues);
-        EXPECT_TRUE(sceneTwb.isApprox(pose));
+        EXPECT_TRUE(sceneTwb.isApprox(nearbyPose));
+        expectEncoderInputs(
+            {std::max(0, capture - 9), std::max(0, capture - 6),
+             std::max(0, capture - 4), std::max(0, capture - 2)},
+            nearbyPose(0, 3), 23.0F);
     }
 
     inference.ResetTemporalState();
@@ -307,7 +349,7 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
         depth, Eigen::Matrix4d::Identity(), sceneKeys, sceneValues, sceneTwb));
     EXPECT_TRUE(inference.HasFullTemporalWindow());
     EXPECT_TRUE(sceneTwb.isApprox(Eigen::Matrix4d::Identity()));
-    expectCaptures({0, 0, 0, 0, 0});
+    expectEncoderInputs({0, 0, 0, 0}, 0.0, 1.0F);
 }
 
 TEST(DepthCostInferenceTest, BuildsOrthonormalHorizontalFrame) {

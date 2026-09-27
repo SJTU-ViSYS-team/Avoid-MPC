@@ -130,7 +130,7 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "enable_waypoint_adjustment",
               con.enableWaypointAdjustment, true);
     ReadParam(nodeHandle, "depth_cost_intra_op_threads",
-              con.depthCostIntraOpThreads, 2);
+              con.depthCostIntraOpThreads, 4);
     RCLCPP_INFO(nodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Read con config file at %s",
                 con.soPath.c_str());

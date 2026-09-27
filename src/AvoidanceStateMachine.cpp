@@ -28,8 +28,22 @@ AvoidanceStateMachine::AvoidanceStateMachine(
     SetupMPC();
     InitCircleState();
     SetupROS();
+    mDepthEncoderThread =
+        std::thread(&AvoidanceStateMachine::DepthEncoderLoop, this);
     RCLCPP_INFO(mNodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Init,waiting Odom.");
+}
+
+AvoidanceStateMachine::~AvoidanceStateMachine() {
+    {
+        std::lock_guard<std::mutex> lock(mDepthEncoderMutex);
+        mStopDepthEncoder = true;
+        mPendingDepthFrame.reset();
+    }
+    mDepthEncoderCondition.notify_one();
+    if (mDepthEncoderThread.joinable()) {
+        mDepthEncoderThread.join();
+    }
 }
 
 void AvoidanceStateMachine::InitCircleState() {
@@ -89,13 +103,16 @@ void AvoidanceStateMachine::SetupMPC() {
     mParamDecay = Param::GetConParam().decay;
     mMpcN = mMpcT / mMpcDt;
     mHighLvlMpc =
-        ObstacleAvoidanceMPC(mMpcT, mMpcDt, Param::GetConParam().soPath);
-    mHighLvlMpc.SetupWeights(con.weights);
-    mHighLvlMpc.SetupTau(con.taus);
-    mHighLvlMpc.SetupGains(con.gains);
-    mHighLvlMpc.SetDroneAccelLimits(
+        std::make_unique<AcadosMpc>(mMpcT, mMpcDt, con.soPath);
+    mHighLvlMpc->SetupWeights(con.weights);
+    mHighLvlMpc->SetupTau(con.taus);
+    mHighLvlMpc->SetupGains(con.gains);
+    mHighLvlMpc->SetDroneAccelLimits(
         Param::GetConParam().aMinZ, Param::GetConParam().aMaxZ,
         Param::GetConParam().aMaxXy);
+    RCLCPP_INFO(mNodeHandle->get_logger(),
+                "\033[95m[MPC]\033[0m Loaded acados solver at %s.",
+                con.soPath.c_str());
     mSpeed = Param::GetConParam().speed;
     mParamMPCMaxIter = Param::GetConParam().maxIter;
     mHeight = Param::GetTaskParam().height;
@@ -262,13 +279,43 @@ void AvoidanceStateMachine::DepthCallback(
         Twb.block<3, 1>(0, 3) = mPos;
     }
 
+    PendingDepthFrame pending;
+    // cv_bridge shares the ROS message storage, so the worker needs its own
+    // small 64x48 image after this callback returns.
+    pending.depthImage = depthImage.clone();
+    pending.Twb = Twb;
+    pending.stamp = msg->header.stamp;
     {
-        std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
-        std::vector<float> sceneKeys;
-        std::vector<float> sceneValues;
-        Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
+        std::lock_guard<std::mutex> lock(mDepthEncoderMutex);
+        if (mStopDepthEncoder) {
+            return;
+        }
+        pending.generation = mDepthEncoderGeneration;
+        // A slow encoder must not build latency by processing stale images.
+        mPendingDepthFrame = std::move(pending);
+    }
+    mDepthEncoderCondition.notify_one();
+}
+
+void AvoidanceStateMachine::DepthEncoderLoop() {
+    while (true) {
+        PendingDepthFrame pending;
+        {
+            std::unique_lock<std::mutex> lock(mDepthEncoderMutex);
+            mDepthEncoderCondition.wait(lock, [this] {
+                return mStopDepthEncoder || mPendingDepthFrame.has_value();
+            });
+            if (mStopDepthEncoder) {
+                return;
+            }
+            pending = std::move(*mPendingDepthFrame);
+            mPendingDepthFrame.reset();
+        }
+
+        auto frame = std::make_shared<DepthFeatureFrame>();
         if (!mDepthCostInference.ExtractTemporalFeatures(
-                depthImage, Twb, sceneKeys, sceneValues, sceneTwb)) {
+                pending.depthImage, pending.Twb, frame->sceneKeys,
+                frame->sceneValues, frame->sceneTwb)) {
             if (mDepthCostInference.HasFullTemporalWindow()) {
                 RCLCPP_ERROR(
                     mNodeHandle->get_logger(),
@@ -279,20 +326,38 @@ void AvoidanceStateMachine::DepthCallback(
                     "\033[95m[MPC]\033[0m Warming up depth ViT window: "
                     "waypoint query disabled until 10 keyframes are available.");
             }
-            return;
+            continue;
         }
+        frame->stamp = pending.stamp;
 
-        DepthFeatureFrame frame;
-        frame.sceneKeys = std::move(sceneKeys);
-        frame.sceneValues = std::move(sceneValues);
-        frame.sceneTwb = sceneTwb;
-        frame.stamp = msg->header.stamp;
-        mDepthFrames.clear();
-        mDepthFrames.push_back(std::move(frame));
+        std::shared_ptr<const DepthFeatureFrame> publishedFrame = frame;
+        {
+            std::lock_guard<std::mutex> lock(mDepthEncoderMutex);
+            if (mStopDepthEncoder ||
+                pending.generation != mDepthEncoderGeneration) {
+                continue;
+            }
+            std::atomic_store_explicit(
+                &mLatestDepthFrame, std::move(publishedFrame),
+                std::memory_order_release);
+        }
         RCLCPP_DEBUG(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Updated depth ViT KV window "
-                     "from keyframe ages [0, 2, 4, 6, 9].");
+                     "from current frame + keyframe ages [2, 4, 6, 9].");
     }
+}
+
+void AvoidanceStateMachine::ResetDepthEncoderState() {
+    // Holding the queue mutex prevents the worker from starting a new frame
+    // between the generation change and temporal-state reset. An in-flight
+    // old-generation result is discarded when it reaches the publish step.
+    std::lock_guard<std::mutex> lock(mDepthEncoderMutex);
+    ++mDepthEncoderGeneration;
+    mPendingDepthFrame.reset();
+    std::atomic_store_explicit(
+        &mLatestDepthFrame, std::shared_ptr<const DepthFeatureFrame>{},
+        std::memory_order_release);
+    mDepthCostInference.ResetTemporalState();
 }
 void AvoidanceStateMachine::GlobalGoalCallback(
     const geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
@@ -344,23 +409,21 @@ void AvoidanceStateMachine::GetCurStateQuad(double curTime) {
 }
 bool AvoidanceStateMachine::QueryDepthCostCoefficients(
     std::vector<double> &coefficients, Eigen::Matrix4d &horizonTwb) {
-    DepthFeatureFrame depthFrame;
-    {
-        std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
-        if (mDepthFrames.empty()) {
-            RCLCPP_WARN(mNodeHandle->get_logger(),
-                        "\033[95m[MPC]\033[0m No depth temporal frame yet; skip MPC solve.");
-            return false;
-        }
-        depthFrame = mDepthFrames.back();
+    const std::shared_ptr<const DepthFeatureFrame> depthFrame =
+        std::atomic_load_explicit(&mLatestDepthFrame,
+                                  std::memory_order_acquire);
+    if (!depthFrame) {
+        RCLCPP_WARN(mNodeHandle->get_logger(),
+                    "\033[95m[MPC]\033[0m No depth temporal frame yet; skip MPC solve.");
+        return false;
     }
 
     std::vector<std::vector<double>> adjustedRefPath;
-    // Keep the learned cost in the latest keyframe Horizon frame.  State and
+    // Keep the learned cost in the current camera-frame Horizon frame. State and
     // reference conversion below puts every other MPC input in that frame too.
     if (!mDepthCostInference.QueryWithFeature(
-            depthFrame.sceneKeys, depthFrame.sceneValues,
-            depthFrame.sceneTwb,
+            depthFrame->sceneKeys, depthFrame->sceneValues,
+            depthFrame->sceneTwb,
             mRefPath, adjustedRefPath, coefficients, false)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Collision-cost ViT query failed for latest frame window.");
@@ -377,14 +440,14 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
         return false;
     }
     mRefPath = std::move(adjustedRefPath);
-    horizonTwb = depthFrame.sceneTwb;
+    horizonTwb = depthFrame->sceneTwb;
     const HorizonFrame horizonFrame(horizonTwb);
     std::vector<std::vector<double>> horizonRefPath;
     horizonRefPath.reserve(mRefPath.size());
     for (const auto &state : mRefPath) {
         horizonRefPath.push_back(horizonFrame.WorldToHorizonState(state));
     }
-    mHighLvlMpc.SetInitialWaypoints(horizonRefPath);
+    mHighLvlMpc->SetInitialWaypoints(horizonRefPath);
     return true;
 }
 
@@ -504,11 +567,7 @@ void AvoidanceStateMachine::Step() {
             // temporal encoder must start the task with the same zero hidden
             // state used at the beginning of a training sequence; otherwise
             // takeoff/ground frames leak into the first task prediction.
-            {
-                std::lock_guard<std::mutex> lock(mDepthFeatureMutex);
-                mDepthFrames.clear();
-                mDepthCostInference.ResetTemporalState();
-            }
+            ResetDepthEncoderState();
         }
         break;
     }
@@ -533,7 +592,7 @@ void AvoidanceStateMachine::Step() {
             std::vector<double> vecRefStates =
                 GetRefStates(collisionCostCoefficients, horizonFrame);
             const double solveObjective =
-                mHighLvlMpc.Solve(vecRefStates, u, x0Array, iter == 0);
+                mHighLvlMpc->Solve(vecRefStates, u, x0Array, iter == 0);
             if (!std::isfinite(solveObjective)) {
                 isSafety = false;
                 RCLCPP_WARN(mNodeHandle->get_logger(),
@@ -644,7 +703,7 @@ void AvoidanceStateMachine::UpdateOnlineTau(double curTime) {
          ++axis) {
         mAppliedTaus[axis] = applied[axis];
     }
-    mHighLvlMpc.SetupTau(mAppliedTaus);
+    mHighLvlMpc->SetupTau(mAppliedTaus);
 }
 void AvoidanceStateMachine::PublishTauFitStatus(double curTime) {
     constexpr double kStatusPeriod = 0.2;

@@ -28,9 +28,13 @@ constexpr std::array<double, kStateCostDim> kQDiagonalRegularizer = {
 constexpr size_t kAdjustmentDim = 3;
 constexpr size_t kSceneFeatureDim = 256;
 constexpr size_t kTemporalContextDim = 7;
-// Keyframe ages count backwards from the newest insertion (age 0).
-constexpr std::array<size_t, 5> kEncoderKeyframeAges = {0, 2, 4, 6, 9};
-constexpr size_t kTemporalWindowSize = kEncoderKeyframeAges.size();
+// Keyframe ages count backwards from the newest keyframe insertion (age 0).
+// The encoder receives these four historical keyframes in chronological order,
+// followed by the current camera frame as its fifth/query frame.  Age 0 from
+// the old five-keyframe policy is deliberately excluded.
+constexpr std::array<size_t, 4> kEncoderKeyframeAges = {2, 4, 6, 9};
+constexpr size_t kTemporalKeyframeCount = kEncoderKeyframeAges.size();
+constexpr size_t kTemporalWindowSize = kTemporalKeyframeCount + 1;
 constexpr size_t kKeyframeQueueSize = kEncoderKeyframeAges.back() + 1;
 constexpr size_t kQueryFrameCount = 1;
 constexpr double kVelocityInputScaleMultiplier = 5.5;
@@ -54,17 +58,21 @@ struct DepthCostInference::Impl {
     std::unique_ptr<Ort::Session> encoderSession;
     std::unique_ptr<Ort::Session> mlpSession;
     std::unique_ptr<Ort::Session> adjustmentMlpSession;
-    std::mutex inferenceMutex;
+    // The encoder and waypoint-query sessions own disjoint buffers and may
+    // run concurrently.  This keeps a new depth keyframe from blocking the
+    // real-time control query.
+    std::mutex encoderMutex;
+    std::mutex queryMutex;
     DepthFov depthFov;
 
-    // These buffers retain their capacity between frames. All ONNX calls and
-    // sliding-window updates are serialized by inferenceMutex.
+    // These buffers retain their capacity between frames. Encoder buffers and
+    // temporal-window updates are serialized by encoderMutex; waypoint-query
+    // buffers are serialized independently by queryMutex.
     std::vector<float> rawDepth;
     std::vector<float> rawDepthSequence;
     std::vector<float> temporalContext;
-    std::vector<float> cachedSceneKeys;
-    std::vector<float> cachedSceneValues;
-    bool encoderCacheValid = false;
+    std::vector<float> encoderSceneKeys;
+    std::vector<float> encoderSceneValues;
     std::vector<float> repeatedSceneKeys;
     std::vector<float> repeatedSceneValues;
     std::vector<float> waypointInput;
@@ -107,9 +115,8 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
     mImpl->adjustmentMlpSession.reset();
     mImpl->encoderSession.reset();
     mImpl->temporalFrames.clear();
-    mImpl->cachedSceneKeys.clear();
-    mImpl->cachedSceneValues.clear();
-    mImpl->encoderCacheValid = false;
+    mImpl->encoderSceneKeys.clear();
+    mImpl->encoderSceneValues.clear();
 
     if (!Tbc.allFinite() || fovYHalfTan <= 0.0 || fovMaxDepth <= 0.0 ||
         keyframeOverlapThreshold < 0.0) {
@@ -290,15 +297,14 @@ bool DepthCostInference::TransformCostFactorsToWorld(
 }
 
 void DepthCostInference::ResetTemporalState() {
-    std::lock_guard<std::mutex> lock(mImpl->inferenceMutex);
+    std::lock_guard<std::mutex> lock(mImpl->encoderMutex);
     mImpl->temporalFrames.clear();
-    mImpl->cachedSceneKeys.clear();
-    mImpl->cachedSceneValues.clear();
-    mImpl->encoderCacheValid = false;
+    mImpl->encoderSceneKeys.clear();
+    mImpl->encoderSceneValues.clear();
 }
 
 bool DepthCostInference::HasFullTemporalWindow() const {
-    std::lock_guard<std::mutex> lock(mImpl->inferenceMutex);
+    std::lock_guard<std::mutex> lock(mImpl->encoderMutex);
     return mImpl->temporalFrames.size() >= kKeyframeQueueSize;
 }
 
@@ -306,7 +312,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
     const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
     std::vector<float> &sceneKeys, std::vector<float> &sceneValues,
     Eigen::Matrix4d &sceneTwb) {
-    std::lock_guard<std::mutex> lock(mImpl->inferenceMutex);
+    std::lock_guard<std::mutex> lock(mImpl->encoderMutex);
     sceneKeys.clear();
     sceneValues.clear();
     if (!mImpl->ready || depthImage.empty() || !Twb.allFinite()) {
@@ -358,8 +364,6 @@ bool DepthCostInference::ExtractTemporalFeatures(
     }
 
     if (addedKeyframe) {
-        // The queue changes only here, so the cached KV must be regenerated.
-        mImpl->encoderCacheValid = false;
         if (mImpl->temporalFrames.empty()) {
             // Start immediately with a full queue. Repeating the current
             // frame keeps startup latency low while providing every sampled
@@ -396,36 +400,24 @@ bool DepthCostInference::ExtractTemporalFeatures(
         return false;
     }
 
-    if (!addedKeyframe && mImpl->encoderCacheValid) {
-        sceneKeys = mImpl->cachedSceneKeys;
-        sceneValues = mImpl->cachedSceneValues;
-        sceneTwb = mImpl->temporalFrames.back().Twb;
-        return true;
-    }
-
     mImpl->rawDepthSequence.resize(kTemporalWindowSize * kRawDepthCount);
     mImpl->temporalContext.resize(kTemporalWindowSize * kTemporalContextDim);
-    const Eigen::Matrix4d &encoderReferenceTwb =
-        mImpl->temporalFrames.back().Twb;
+    // The current frame, rather than the newest keyframe, is the query-frame
+    // origin for both temporal context and the downstream MPC Horizon frame.
+    const Eigen::Matrix4d &encoderReferenceTwb = Twb;
     const Eigen::Vector3d encoderReferencePosition =
         encoderReferenceTwb.block<3, 1>(0, 3);
     const Eigen::Matrix3d encoderReferenceHorizon =
         MakeHorizonRotation(encoderReferenceTwb);
-    for (size_t i = 0; i < kTemporalWindowSize; ++i) {
-        // Feed ages 9, 6, 4, 2, 0 in chronological order, keeping the latest
-        // keyframe last as required by the encoder's query-frame convention.
-        const size_t age = kEncoderKeyframeAges[kTemporalWindowSize - 1 - i];
-        const auto &windowFrame =
-            mImpl->temporalFrames[mImpl->temporalFrames.size() - 1 - age];
-        std::copy(
-            windowFrame.rawDepth.begin(), windowFrame.rawDepth.end(),
-            mImpl->rawDepthSequence.begin() + i * kRawDepthCount);
-        const Eigen::Matrix3d rotation = windowFrame.Twb.block<3, 3>(0, 0);
+
+    auto writeContext = [&](std::size_t index,
+                            const Eigen::Matrix4d &frameTwb) {
+        const Eigen::Matrix3d rotation = frameTwb.block<3, 3>(0, 0);
         const Eigen::Vector3d relativePosition =
             encoderReferenceHorizon.transpose() *
-            (windowFrame.Twb.block<3, 1>(0, 3) - encoderReferencePosition);
+            (frameTwb.block<3, 1>(0, 3) - encoderReferencePosition);
         const Eigen::Vector3d bodyZ = rotation.col(2);
-        const size_t contextOffset = i * kTemporalContextDim;
+        const size_t contextOffset = index * kTemporalContextDim;
         mImpl->temporalContext[contextOffset + 0] =
             static_cast<float>(bodyZ.x());
         mImpl->temporalContext[contextOffset + 1] =
@@ -440,7 +432,24 @@ bool DepthCostInference::ExtractTemporalFeatures(
             static_cast<float>(relativePosition.z());
         mImpl->temporalContext[contextOffset + 6] = static_cast<float>(
             std::atan2(rotation(1, 0), rotation(0, 0)));
+    };
+
+    for (size_t i = 0; i < kTemporalKeyframeCount; ++i) {
+        // Feed keyframe ages 9, 6, 4, 2 in chronological order.
+        const size_t age =
+            kEncoderKeyframeAges[kTemporalKeyframeCount - 1 - i];
+        const auto &windowFrame =
+            mImpl->temporalFrames[mImpl->temporalFrames.size() - 1 - age];
+        std::copy(
+            windowFrame.rawDepth.begin(), windowFrame.rawDepth.end(),
+            mImpl->rawDepthSequence.begin() + i * kRawDepthCount);
+        writeContext(i, windowFrame.Twb);
     }
+    // The encoder was exported with its query frame last.
+    std::copy(mImpl->rawDepth.begin(), mImpl->rawDepth.end(),
+              mImpl->rawDepthSequence.begin() +
+                  kTemporalKeyframeCount * kRawDepthCount);
+    writeContext(kTemporalKeyframeCount, Twb);
 
     const std::array<int64_t, 5> depthShape = {
         1, static_cast<int64_t>(kTemporalWindowSize), 1, kRawDepthHeight,
@@ -516,16 +525,14 @@ bool DepthCostInference::ExtractTemporalFeatures(
         return true;
     };
 
-    if (!runEncoder(mImpl->encoderSession.get(), mImpl->cachedSceneKeys,
-                    mImpl->cachedSceneValues)) {
-        mImpl->cachedSceneKeys.clear();
-        mImpl->cachedSceneValues.clear();
-        mImpl->encoderCacheValid = false;
+    if (!runEncoder(mImpl->encoderSession.get(), mImpl->encoderSceneKeys,
+                    mImpl->encoderSceneValues)) {
+        mImpl->encoderSceneKeys.clear();
+        mImpl->encoderSceneValues.clear();
         return false;
     }
-    mImpl->encoderCacheValid = true;
-    sceneKeys = mImpl->cachedSceneKeys;
-    sceneValues = mImpl->cachedSceneValues;
+    sceneKeys = mImpl->encoderSceneKeys;
+    sceneValues = mImpl->encoderSceneValues;
     sceneTwb = encoderReferenceTwb;
     return true;
 }
@@ -537,7 +544,7 @@ bool DepthCostInference::QueryWithFeature(
     const std::vector<std::vector<double>> &refPath,
     std::vector<std::vector<double>> &adjustedRefPath,
     std::vector<double> &coefficients, bool outputCostInWorldFrame) {
-    std::lock_guard<std::mutex> lock(mImpl->inferenceMutex);
+    std::lock_guard<std::mutex> lock(mImpl->queryMutex);
     adjustedRefPath.clear();
     coefficients.clear();
     coefficients.resize(refPath.size() * kCoeffDim, 0.0);

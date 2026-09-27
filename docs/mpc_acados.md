@@ -16,6 +16,12 @@ The deployable bundle is written to
 together; the main library uses `$ORIGIN` RPATH and needs no global acados
 installation on a compatible Haswell-or-newer x86-64 Linux host (AVX2/FMA).
 
+`AvoidanceStateMachine` uses `AcadosMpc`, which loads the bundle through the
+stable C ABI and preserves the previous controller's parameter ordering, warm
+start, acceleration limits, first-control output, and packed trajectory
+format. The stable, latest, and Isaac launch files select this bundle by
+default.
+
 ## C++ API
 
 Include `include/AvoidMpcAcados.h`, link `libavoid_mpc_acados.so`, and create one

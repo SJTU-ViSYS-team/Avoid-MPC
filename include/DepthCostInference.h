@@ -17,7 +17,7 @@ public:
                     double fovYHalfTan, double fovMaxDepth,
                     double keyframeOverlapThreshold, double speedMtp,
                     double collisionRq, bool enableWaypointAdjustment,
-                    int intraOpThreads = 2);
+                    int intraOpThreads = 4);
     bool IsReady() const;
 
     static Eigen::Matrix3d MakeHorizonRotation(const Eigen::Matrix4d &Twb);

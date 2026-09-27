@@ -20,19 +20,17 @@ find_package(diagnostic_msgs REQUIRED)
 find_package(quadrotor_msgs REQUIRED)
 find_package(OpenCV 4 REQUIRED)
 find_package(Eigen3 3.1.0 REQUIRED)
-find_package(Casadi REQUIRED)
 find_package(OnnxRuntime REQUIRED)
 
 include_directories(
   include
   ${PROJECT_SOURCE_DIR}
   ${EIGEN3_INCLUDE_DIR}
-  ${Casadi_INCLUDE_DIR}
 )
 
 add_executable(mpc_obstacle_avoidance_node
   src/mpc_obstacle_avoidance_node.cpp
-  src/HighLvlMpc.cpp
+  src/AcadosMpc.cpp
   src/DepthCostInference.cpp
   src/DepthFov.cpp
   src/AvoidanceStateMachine.cpp
@@ -55,8 +53,8 @@ ament_target_dependencies(mpc_obstacle_avoidance_node
 
 target_link_libraries(mpc_obstacle_avoidance_node
   ${OpenCV_LIBS}
-  ${Casadi_LIBRARY}
   ${ONNXRUNTIME_LIBRARY}
+  ${CMAKE_DL_LIBS}
 )
 target_include_directories(mpc_obstacle_avoidance_node PRIVATE
   ${ONNXRUNTIME_INCLUDE_DIR}
@@ -70,7 +68,7 @@ install(PROGRAMS tools/isaac_arena_bridge.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
-install(FILES include/AvoidMpcAcados.h
+install(FILES include/AcadosMpc.h include/AvoidMpcAcados.h
   DESTINATION include/${PROJECT_NAME}
 )
 
@@ -141,6 +139,26 @@ if(BUILD_TESTING)
   target_compile_definitions(test_depth_cost_inference PRIVATE
     AVOID_MPC_MODEL_DIR="${PROJECT_SOURCE_DIR}/models"
   )
+
+  set(ACADOS_MPC_TEST_LIBRARY
+    "${PROJECT_SOURCE_DIR}/so/acados_mpc_collision_cost_v1/libavoid_mpc_acados.so"
+  )
+  if(EXISTS "${ACADOS_MPC_TEST_LIBRARY}")
+    ament_add_gtest(test_acados_mpc_adapter
+      test/test_acados_mpc_adapter.cpp
+      src/AcadosMpc.cpp
+    )
+    target_include_directories(test_acados_mpc_adapter PRIVATE include)
+    target_link_libraries(test_acados_mpc_adapter ${CMAKE_DL_LIBS})
+    target_compile_definitions(test_acados_mpc_adapter PRIVATE
+      AVOID_MPC_ACADOS_TEST_LIBRARY="${ACADOS_MPC_TEST_LIBRARY}"
+    )
+  else()
+    message(WARNING
+      "Generated acados MPC library not found; adapter test is disabled: "
+      "${ACADOS_MPC_TEST_LIBRARY}"
+    )
+  endif()
 endif()
 
 ament_export_dependencies(rclcpp)

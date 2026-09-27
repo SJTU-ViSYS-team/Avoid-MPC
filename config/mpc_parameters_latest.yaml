@@ -25,12 +25,12 @@ avoid_mpc:
     path_a_y: 1.0
     path_a_z: 1.0
 
-    u_a_x: 0.3
-    u_a_y: 0.3
-    u_a_z: 0.5
+    u_a_x: 1.0
+    u_a_y: 1.0
+    u_a_z: 1.0
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 10.0
+    collision_cost_weight: 15.0
 
     tau_a_x: 8.0
     tau_a_y: 8.0
@@ -40,10 +40,10 @@ avoid_mpc:
     gain_a_y: 0.999999
     gain_a_z: 0.999999
 
-    speed: 8.0
+    speed: 12.0
     # collision_rq = drone_radius + inflation_coefficient + speed * mpc_dt
     drone_radius: 0.2
-    inflation_coefficient: 0.1
+    inflation_coefficient: 0.2
 
     a_min_z: 5.0
     a_max_z: 15.0
@@ -92,5 +92,5 @@ avoid_mpc:
     depth_cost_keyframe_overlap_threshold: 0.90
     depth_cost_speed_mtp: 2.0
     enable_waypoint_adjustment: true
-    # Two threads gives lower latency without monopolizing the ROS executor.
-    depth_cost_intra_op_threads: 2
+    # Four threads minimized encoder/query latency on the deployment CPU.
+    depth_cost_intra_op_threads: 1

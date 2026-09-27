@@ -92,5 +92,5 @@ avoid_mpc:
     depth_cost_keyframe_overlap_threshold: 0.9
     depth_cost_speed_mtp: 2.0
     enable_waypoint_adjustment: true
-    # Two threads gives lower latency without monopolizing the ROS executor.
-    depth_cost_intra_op_threads: 2
+    # Four threads minimized encoder/query latency on the deployment CPU.
+    depth_cost_intra_op_threads: 4

@@ -1,27 +1,33 @@
 #ifndef AVOIDANCE_STATE_MACHINE_H
 #define AVOIDANCE_STATE_MACHINE_H
+#include "AcadosMpc.h"
 #include "COGFilter.h"
 #include "DepthCostInference.h"
-#include "HighLvlMpc.h"
 #include "HorizonFrame.h"
 #include "OnlineTauEstimator.h"
 #include "VelocityYawController.h"
+#include <atomic>
 #include <array>
+#include <condition_variable>
+#include <cstdint>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <Eigen/Geometry>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/quaternion.hpp>
+#include <memory>
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <quadrotor_msgs/msg/bfctrl_statue.hpp>
 #include <quadrotor_msgs/msg/command.hpp>
 #include <quadrotor_msgs/msg/takeoff_land.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <thread>
 class AvoidanceStateMachine {
 private:
     enum ProcessState {
@@ -33,6 +39,7 @@ private:
     };
 public:
     AvoidanceStateMachine(const rclcpp::Node::SharedPtr &nodeHandle);
+    ~AvoidanceStateMachine();
 
 private:
     inline void InitCircleState();
@@ -42,6 +49,8 @@ private:
     void OdomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
     void IMUCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
     void DepthCallback(const sensor_msgs::msg::Image::ConstSharedPtr msg);
+    void DepthEncoderLoop();
+    void ResetDepthEncoderState();
     void GlobalGoalCallback(
         const geometry_msgs::msg::PointStamped::ConstSharedPtr msg);
     void QuadStatueCallback(
@@ -96,7 +105,7 @@ private:
     uint8_t mStatueQuad;
     ProcessState mStateProcess;
 
-    ObstacleAvoidanceMPC mHighLvlMpc;
+    std::unique_ptr<AcadosMpc> mHighLvlMpc;
     DepthCostInference mDepthCostInference;
 
     COGFilter mCogFilter;
@@ -131,12 +140,24 @@ private:
         rclcpp::Time stamp;
     };
 
+    struct PendingDepthFrame {
+        cv::Mat depthImage;
+        Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+        rclcpp::Time stamp;
+        std::uint64_t generation = 0;
+    };
+
     std::vector<double> mVecStateQuad;
     std::vector<double> mStateGlobalGoal;
 
     std::vector<std::vector<double>> mRefPath;
-    std::vector<DepthFeatureFrame> mDepthFrames;
-    std::mutex mDepthFeatureMutex;
+    std::shared_ptr<const DepthFeatureFrame> mLatestDepthFrame;
+    std::thread mDepthEncoderThread;
+    std::mutex mDepthEncoderMutex;
+    std::condition_variable mDepthEncoderCondition;
+    std::optional<PendingDepthFrame> mPendingDepthFrame;
+    bool mStopDepthEncoder = false;
+    std::uint64_t mDepthEncoderGeneration = 0;
     std::mutex mStateMutex;
     double mTimePos;
     Eigen::Quaterniond mQuat;
