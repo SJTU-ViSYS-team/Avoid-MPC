@@ -25,7 +25,6 @@ constexpr size_t kLinearFactorDim = kStateCostDim;
 constexpr size_t kCoeffDim = kQFactorDim + kLinearFactorDim + 1;
 constexpr std::array<double, kStateCostDim> kQDiagonalRegularizer = {
     0.1, 0.1, 0.1, 0.001, 0.1, 0.1};
-constexpr size_t kAdjustmentDim = 3;
 constexpr size_t kSceneFeatureDim = 256;
 constexpr size_t kTemporalContextDim = 7;
 // Keyframe ages count backwards from the newest keyframe insertion (age 0).
@@ -37,6 +36,7 @@ constexpr size_t kTemporalKeyframeCount = kEncoderKeyframeAges.size();
 constexpr size_t kTemporalWindowSize = kTemporalKeyframeCount + 1;
 constexpr size_t kKeyframeQueueSize = kEncoderKeyframeAges.back() + 1;
 constexpr size_t kQueryFrameCount = 1;
+constexpr size_t kSceneTokensPerFrame = 48;
 constexpr double kVelocityInputScaleMultiplier = 5.5;
 constexpr int kRawDepthWidth = 64;
 constexpr int kRawDepthHeight = 48;
@@ -49,15 +49,14 @@ struct DepthCostInference::Impl {
     double collisionRq = 1.0;
     double keyframeOverlapThreshold = 0.85;
     bool ready = false;
-    bool enableWaypointAdjustment = true;
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "depth_cost_inference"};
     Ort::SessionOptions sessionOptions;
     Ort::MemoryInfo memoryInfo =
         Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::unique_ptr<Ort::Session> encoderSession;
+    std::unique_ptr<Ort::Session> currentEncoderSession;
     std::unique_ptr<Ort::Session> mlpSession;
-    std::unique_ptr<Ort::Session> adjustmentMlpSession;
     // The encoder and waypoint-query sessions own disjoint buffers and may
     // run concurrently.  This keeps a new depth keyframe from blocking the
     // real-time control query.
@@ -73,10 +72,13 @@ struct DepthCostInference::Impl {
     std::vector<float> temporalContext;
     std::vector<float> encoderSceneKeys;
     std::vector<float> encoderSceneValues;
+    std::vector<float> currentSceneKeys;
+    std::vector<float> currentSceneValues;
+    std::size_t historyCacheLayers = 0;
+    std::size_t historyCacheTokens = 0;
     std::vector<float> repeatedSceneKeys;
     std::vector<float> repeatedSceneValues;
     std::vector<float> waypointInput;
-    std::vector<float> adjustmentOutput;
     std::vector<float> factorOutput;
 
     struct TemporalFrame {
@@ -96,7 +98,6 @@ DepthCostInference::~DepthCostInference() {
 
 bool DepthCostInference::Initialize(const std::string &encoderPath,
                                     const std::string &mlpPath,
-                                    const std::string &adjustmentMlpPath,
                                     const Eigen::Matrix4d &Tbc,
                                     double fovXHalfTan,
                                     double fovYHalfTan,
@@ -104,19 +105,22 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                                     double keyframeOverlapThreshold,
                                     double speedMtp,
                                     double collisionRq,
-                                    bool enableWaypointAdjustment,
-                                    int intraOpThreads) {
+                                    int intraOpThreads,
+                                    const std::string &currentEncoderPath) {
     mImpl->ready = false;
     mImpl->fovXHalfTan = fovXHalfTan;
     mImpl->speedScale = speedMtp * kVelocityInputScaleMultiplier;
     mImpl->collisionRq = collisionRq;
     mImpl->keyframeOverlapThreshold = keyframeOverlapThreshold;
-    mImpl->enableWaypointAdjustment = enableWaypointAdjustment;
-    mImpl->adjustmentMlpSession.reset();
     mImpl->encoderSession.reset();
+    mImpl->currentEncoderSession.reset();
     mImpl->temporalFrames.clear();
     mImpl->encoderSceneKeys.clear();
     mImpl->encoderSceneValues.clear();
+    mImpl->currentSceneKeys.clear();
+    mImpl->currentSceneValues.clear();
+    mImpl->historyCacheLayers = 0;
+    mImpl->historyCacheTokens = 0;
 
     if (!Tbc.allFinite() || fovYHalfTan <= 0.0 || fovMaxDepth <= 0.0 ||
         keyframeOverlapThreshold < 0.0) {
@@ -143,15 +147,15 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                   << std::endl;
         return false;
     }
+    if (!currentEncoderPath.empty() &&
+        !std::ifstream(currentEncoderPath).good()) {
+        std::cerr << "[DepthCostInference] current-frame encoder ONNX not found: "
+                  << currentEncoderPath << std::endl;
+        return false;
+    }
     if (!std::ifstream(mlpPath).good()) {
         std::cerr << "[DepthCostInference] MLP ONNX not found: " << mlpPath
                   << std::endl;
-        return false;
-    }
-    if (enableWaypointAdjustment && !std::ifstream(adjustmentMlpPath).good()) {
-        std::cerr << "[DepthCostInference] waypoint adjustment requested but "
-                     "the adjustment MLP ONNX is missing: "
-                  << adjustmentMlpPath << std::endl;
         return false;
     }
     try {
@@ -172,13 +176,71 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
             mImpl->encoderSession.reset();
             return false;
         }
+        if (!currentEncoderPath.empty()) {
+            mImpl->currentEncoderSession.reset(new Ort::Session(
+                mImpl->env, currentEncoderPath.c_str(), mImpl->sessionOptions));
+            if (mImpl->encoderSession->GetOutputCount() != 2 ||
+                mImpl->currentEncoderSession->GetInputCount() != 4 ||
+                mImpl->currentEncoderSession->GetOutputCount() != 2) {
+                std::cerr << "[DepthCostInference] split encoder must expose "
+                             "history(raw_depth, frame_context)->(history_keys, "
+                             "history_values) and current(raw_depth, "
+                             "frame_context, history_keys, history_values)->"
+                             "(scene_keys, scene_values)."
+                          << std::endl;
+                mImpl->encoderSession.reset();
+                mImpl->currentEncoderSession.reset();
+                return false;
+            }
+            const auto currentDepthShape =
+                mImpl->currentEncoderSession->GetInputTypeInfo(0)
+                    .GetTensorTypeAndShapeInfo().GetShape();
+            if (currentDepthShape.size() != 5 || currentDepthShape[2] != 1 ||
+                currentDepthShape[3] != kRawDepthHeight ||
+                currentDepthShape[4] != kRawDepthWidth ||
+                (currentDepthShape[1] >= 0 && currentDepthShape[1] != 1)) {
+                std::cerr << "[DepthCostInference] current encoder must accept "
+                             "raw depth [batch, 1, 1, 48, 64]."
+                          << std::endl;
+                mImpl->encoderSession.reset();
+                mImpl->currentEncoderSession.reset();
+                return false;
+            }
+            const auto historyShape =
+                mImpl->encoderSession->GetOutputTypeInfo(0)
+                    .GetTensorTypeAndShapeInfo().GetShape();
+            const auto currentHistoryShape =
+                mImpl->currentEncoderSession->GetInputTypeInfo(2)
+                    .GetTensorTypeAndShapeInfo().GetShape();
+            const auto currentOutputShape =
+                mImpl->currentEncoderSession->GetOutputTypeInfo(0)
+                    .GetTensorTypeAndShapeInfo().GetShape();
+            if (historyShape.size() != 4 ||
+                historyShape[3] != static_cast<int64_t>(kSceneFeatureDim) ||
+                currentHistoryShape.size() != 4 ||
+                currentHistoryShape[3] !=
+                    static_cast<int64_t>(kSceneFeatureDim) ||
+                currentOutputShape.size() != 3 ||
+                currentOutputShape[2] !=
+                    static_cast<int64_t>(kSceneFeatureDim)) {
+                std::cerr << "[DepthCostInference] invalid split encoder KV "
+                             "tensor contract."
+                          << std::endl;
+                mImpl->encoderSession.reset();
+                mImpl->currentEncoderSession.reset();
+                return false;
+            }
+            if (depthShape[1] >= 0 &&
+                depthShape[1] != static_cast<int64_t>(kTemporalKeyframeCount)) {
+                std::cerr << "[DepthCostInference] history encoder must accept "
+                          << kTemporalKeyframeCount << " frames." << std::endl;
+                mImpl->encoderSession.reset();
+                mImpl->currentEncoderSession.reset();
+                return false;
+            }
+        }
         mImpl->mlpSession.reset(
             new Ort::Session(mImpl->env, mlpPath.c_str(), mImpl->sessionOptions));
-        if (mImpl->enableWaypointAdjustment) {
-            mImpl->adjustmentMlpSession.reset(new Ort::Session(
-                mImpl->env, adjustmentMlpPath.c_str(),
-                mImpl->sessionOptions));
-        }
         auto validateWaypointModel = [&](const Ort::Session &session,
                                          const char *modelName) -> bool {
             if (session.GetInputCount() != 3) {
@@ -200,13 +262,10 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
             }
             return true;
         };
-        if (!validateWaypointModel(*mImpl->mlpSession, "cost query ONNX") ||
-            (mImpl->enableWaypointAdjustment &&
-             !validateWaypointModel(*mImpl->adjustmentMlpSession,
-                                    "waypoint adjustment query ONNX"))) {
+        if (!validateWaypointModel(*mImpl->mlpSession, "cost query ONNX")) {
             mImpl->encoderSession.reset();
+            mImpl->currentEncoderSession.reset();
             mImpl->mlpSession.reset();
-            mImpl->adjustmentMlpSession.reset();
             return false;
         }
         mImpl->rawDepth.resize(kRawDepthCount);
@@ -301,6 +360,10 @@ void DepthCostInference::ResetTemporalState() {
     mImpl->temporalFrames.clear();
     mImpl->encoderSceneKeys.clear();
     mImpl->encoderSceneValues.clear();
+    mImpl->currentSceneKeys.clear();
+    mImpl->currentSceneValues.clear();
+    mImpl->historyCacheLayers = 0;
+    mImpl->historyCacheTokens = 0;
 }
 
 bool DepthCostInference::HasFullTemporalWindow() const {
@@ -400,11 +463,14 @@ bool DepthCostInference::ExtractTemporalFeatures(
         return false;
     }
 
-    mImpl->rawDepthSequence.resize(kTemporalWindowSize * kRawDepthCount);
-    mImpl->temporalContext.resize(kTemporalWindowSize * kTemporalContextDim);
-    // The current frame, rather than the newest keyframe, is the query-frame
-    // origin for both temporal context and the downstream MPC Horizon frame.
-    const Eigen::Matrix4d &encoderReferenceTwb = Twb;
+    const bool splitCacheableEncoder =
+        static_cast<bool>(mImpl->currentEncoderSession);
+    // New split models use the newest queued keyframe as the coordinate origin.
+    // Its image is deliberately absent from both encoder inputs. Legacy models
+    // keep their original current-frame origin for checkpoint compatibility.
+    const Eigen::Matrix4d &encoderReferenceTwb = splitCacheableEncoder
+        ? mImpl->temporalFrames.back().Twb
+        : Twb;
     const Eigen::Vector3d encoderReferencePosition =
         encoderReferenceTwb.block<3, 1>(0, 3);
     const Eigen::Matrix3d encoderReferenceHorizon =
@@ -434,31 +500,15 @@ bool DepthCostInference::ExtractTemporalFeatures(
             std::atan2(rotation(1, 0), rotation(0, 0)));
     };
 
-    for (size_t i = 0; i < kTemporalKeyframeCount; ++i) {
-        // Feed keyframe ages 9, 6, 4, 2 in chronological order.
-        const size_t age =
-            kEncoderKeyframeAges[kTemporalKeyframeCount - 1 - i];
-        const auto &windowFrame =
-            mImpl->temporalFrames[mImpl->temporalFrames.size() - 1 - age];
-        std::copy(
-            windowFrame.rawDepth.begin(), windowFrame.rawDepth.end(),
-            mImpl->rawDepthSequence.begin() + i * kRawDepthCount);
-        writeContext(i, windowFrame.Twb);
-    }
-    // The encoder was exported with its query frame last.
-    std::copy(mImpl->rawDepth.begin(), mImpl->rawDepth.end(),
-              mImpl->rawDepthSequence.begin() +
-                  kTemporalKeyframeCount * kRawDepthCount);
-    writeContext(kTemporalKeyframeCount, Twb);
-
-    const std::array<int64_t, 5> depthShape = {
-        1, static_cast<int64_t>(kTemporalWindowSize), 1, kRawDepthHeight,
-        kRawDepthWidth};
-    const std::array<int64_t, 3> contextShape = {
-        1, static_cast<int64_t>(kTemporalWindowSize),
-        static_cast<int64_t>(kTemporalContextDim)};
-    auto runEncoder = [&](Ort::Session *session, std::vector<float> &sceneKeys,
-                          std::vector<float> &sceneValues) -> bool {
+    auto runLegacyEncoder = [&](Ort::Session *session, std::size_t frameCount,
+                                std::vector<float> &sceneKeys,
+                                std::vector<float> &sceneValues) -> bool {
+        const std::array<int64_t, 5> depthShape = {
+            1, static_cast<int64_t>(frameCount), 1, kRawDepthHeight,
+            kRawDepthWidth};
+        const std::array<int64_t, 3> contextShape = {
+            1, static_cast<int64_t>(frameCount),
+            static_cast<int64_t>(kTemporalContextDim)};
         Ort::Value depthTensor = Ort::Value::CreateTensor<float>(
             mImpl->memoryInfo, mImpl->rawDepthSequence.data(),
             mImpl->rawDepthSequence.size(), depthShape.data(), depthShape.size());
@@ -484,23 +534,24 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 const auto info = output.GetTensorTypeAndShapeInfo();
                 const auto shape = info.GetShape();
                 if (shape.size() != 3 || shape[0] != 1 ||
-                    shape[1] <= 0 || shape[1] % static_cast<int64_t>(kTemporalWindowSize) != 0 ||
+                    shape[1] <= 0 ||
+                    shape[1] % static_cast<int64_t>(frameCount) != 0 ||
                     shape[2] != static_cast<int64_t>(kSceneFeatureDim)) {
                     return false;
                 }
                 const std::size_t elementCount = info.GetElementCount();
                 const float *data = output.GetTensorData<float>();
                 const std::size_t tokensPerFrame =
-                    static_cast<std::size_t>(shape[1]) / kTemporalWindowSize;
-                const std::size_t queryTokenCount =
+                    static_cast<std::size_t>(shape[1]) / frameCount;
+                const std::size_t keptTokenCount =
                     kQueryFrameCount * tokensPerFrame;
-                if (static_cast<std::size_t>(shape[1]) < queryTokenCount ||
+                if (static_cast<std::size_t>(shape[1]) < keptTokenCount ||
                     elementCount != static_cast<std::size_t>(shape[1]) *
                                         kSceneFeatureDim) {
                     return false;
                 }
                 const std::size_t firstQueryElement =
-                    (static_cast<std::size_t>(shape[1]) - queryTokenCount) *
+                    (static_cast<std::size_t>(shape[1]) - keptTokenCount) *
                     kSceneFeatureDim;
                 destination.assign(data + firstQueryElement,
                                   data + elementCount);
@@ -525,15 +576,220 @@ bool DepthCostInference::ExtractTemporalFeatures(
         return true;
     };
 
-    if (!runEncoder(mImpl->encoderSession.get(), mImpl->encoderSceneKeys,
-                    mImpl->encoderSceneValues)) {
-        mImpl->encoderSceneKeys.clear();
-        mImpl->encoderSceneValues.clear();
-        return false;
+    auto runHistoryEncoder = [&]() -> bool {
+        const std::array<int64_t, 5> depthShape = {
+            1, static_cast<int64_t>(kTemporalKeyframeCount), 1,
+            kRawDepthHeight, kRawDepthWidth};
+        const std::array<int64_t, 3> contextShape = {
+            1, static_cast<int64_t>(kTemporalKeyframeCount),
+            static_cast<int64_t>(kTemporalContextDim)};
+        Ort::Value depthTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->rawDepthSequence.data(),
+            mImpl->rawDepthSequence.size(), depthShape.data(), depthShape.size());
+        Ort::Value contextTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->temporalContext.data(),
+            mImpl->temporalContext.size(), contextShape.data(),
+            contextShape.size());
+        try {
+            const char *inputNames[] = {"raw_depth", "frame_context"};
+            const char *outputNames[] = {"history_keys", "history_values"};
+            Ort::Value inputs[] = {std::move(depthTensor),
+                                   std::move(contextTensor)};
+            std::vector<Ort::Value> outputs = mImpl->encoderSession->Run(
+                Ort::RunOptions{nullptr}, inputNames, inputs, 2, outputNames, 2);
+            if (outputs.size() != 2) {
+                return false;
+            }
+            auto copyHistoryTensor = [&](Ort::Value &output,
+                                         std::vector<float> &destination) {
+                const auto info = output.GetTensorTypeAndShapeInfo();
+                const auto shape = info.GetShape();
+                const std::size_t expectedTokens =
+                    kTemporalKeyframeCount * kSceneTokensPerFrame;
+                if (shape.size() != 4 || shape[0] != 1 || shape[1] <= 0 ||
+                    shape[2] != static_cast<int64_t>(expectedTokens) ||
+                    shape[3] != static_cast<int64_t>(kSceneFeatureDim)) {
+                    return false;
+                }
+                const std::size_t layerCount =
+                    static_cast<std::size_t>(shape[1]);
+                const std::size_t elementCount = info.GetElementCount();
+                if (elementCount != layerCount * expectedTokens *
+                                        kSceneFeatureDim) {
+                    return false;
+                }
+                const float *data = output.GetTensorData<float>();
+                destination.assign(data, data + elementCount);
+                mImpl->historyCacheLayers = layerCount;
+                mImpl->historyCacheTokens = expectedTokens;
+                return std::all_of(destination.begin(), destination.end(),
+                                   [](float value) {
+                                       return std::isfinite(value);
+                                   });
+            };
+            if (!copyHistoryTensor(outputs[0], mImpl->encoderSceneKeys) ||
+                !copyHistoryTensor(outputs[1], mImpl->encoderSceneValues) ||
+                mImpl->encoderSceneKeys.size() !=
+                    mImpl->encoderSceneValues.size()) {
+                std::cerr << "[DepthCostInference] history encoder returned "
+                             "invalid per-layer KV caches."
+                          << std::endl;
+                return false;
+            }
+        } catch (const Ort::Exception &e) {
+            std::cerr << "[DepthCostInference] history encoder ONNX failed: "
+                      << e.what() << std::endl;
+            return false;
+        }
+        return true;
+    };
+
+    auto runCurrentEncoder = [&]() -> bool {
+        if (mImpl->historyCacheLayers == 0 ||
+            mImpl->historyCacheTokens == 0 ||
+            mImpl->encoderSceneKeys.size() !=
+                mImpl->encoderSceneValues.size()) {
+            return false;
+        }
+        const std::array<int64_t, 5> depthShape = {
+            1, 1, 1, kRawDepthHeight, kRawDepthWidth};
+        const std::array<int64_t, 3> contextShape = {
+            1, 1, static_cast<int64_t>(kTemporalContextDim)};
+        const std::array<int64_t, 4> historyShape = {
+            1, static_cast<int64_t>(mImpl->historyCacheLayers),
+            static_cast<int64_t>(mImpl->historyCacheTokens),
+            static_cast<int64_t>(kSceneFeatureDim)};
+        Ort::Value depthTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->rawDepthSequence.data(),
+            mImpl->rawDepthSequence.size(), depthShape.data(), depthShape.size());
+        Ort::Value contextTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->temporalContext.data(),
+            mImpl->temporalContext.size(), contextShape.data(),
+            contextShape.size());
+        Ort::Value historyKeyTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->encoderSceneKeys.data(),
+            mImpl->encoderSceneKeys.size(), historyShape.data(),
+            historyShape.size());
+        Ort::Value historyValueTensor = Ort::Value::CreateTensor<float>(
+            mImpl->memoryInfo, mImpl->encoderSceneValues.data(),
+            mImpl->encoderSceneValues.size(), historyShape.data(),
+            historyShape.size());
+        try {
+            const char *inputNames[] = {"raw_depth", "frame_context",
+                                        "history_keys", "history_values"};
+            const char *outputNames[] = {"scene_keys", "scene_values"};
+            Ort::Value inputs[] = {
+                std::move(depthTensor), std::move(contextTensor),
+                std::move(historyKeyTensor), std::move(historyValueTensor)};
+            std::vector<Ort::Value> outputs =
+                mImpl->currentEncoderSession->Run(
+                    Ort::RunOptions{nullptr}, inputNames, inputs, 4,
+                    outputNames, 2);
+            if (outputs.size() != 2) {
+                return false;
+            }
+            auto copyCurrentTensor = [&](Ort::Value &output,
+                                         std::vector<float> &destination) {
+                const auto info = output.GetTensorTypeAndShapeInfo();
+                const auto shape = info.GetShape();
+                if (shape.size() != 3 || shape[0] != 1 ||
+                    shape[1] != static_cast<int64_t>(kSceneTokensPerFrame) ||
+                    shape[2] != static_cast<int64_t>(kSceneFeatureDim)) {
+                    return false;
+                }
+                const std::size_t elementCount = info.GetElementCount();
+                const float *data = output.GetTensorData<float>();
+                destination.assign(data, data + elementCount);
+                return std::all_of(destination.begin(), destination.end(),
+                                   [](float value) {
+                                       return std::isfinite(value);
+                                   });
+            };
+            if (!copyCurrentTensor(outputs[0], mImpl->currentSceneKeys) ||
+                !copyCurrentTensor(outputs[1], mImpl->currentSceneValues) ||
+                mImpl->currentSceneKeys.size() !=
+                    mImpl->currentSceneValues.size()) {
+                std::cerr << "[DepthCostInference] current encoder must return "
+                             "exactly 48 scene K/V tokens."
+                          << std::endl;
+                return false;
+            }
+        } catch (const Ort::Exception &e) {
+            std::cerr << "[DepthCostInference] current encoder ONNX failed: "
+                      << e.what() << std::endl;
+            return false;
+        }
+        return true;
+    };
+
+    auto packHistoricalFrames = [&]() {
+        mImpl->rawDepthSequence.resize(
+            kTemporalKeyframeCount * kRawDepthCount);
+        mImpl->temporalContext.resize(
+            kTemporalKeyframeCount * kTemporalContextDim);
+        for (size_t i = 0; i < kTemporalKeyframeCount; ++i) {
+            // Feed keyframe ages 9, 6, 4, 2 in chronological order. Age 0 is
+            // the reference pose only and is never copied into rawDepthSequence.
+            const size_t age =
+                kEncoderKeyframeAges[kTemporalKeyframeCount - 1 - i];
+            const auto &windowFrame =
+                mImpl->temporalFrames[mImpl->temporalFrames.size() - 1 - age];
+            std::copy(windowFrame.rawDepth.begin(), windowFrame.rawDepth.end(),
+                      mImpl->rawDepthSequence.begin() + i * kRawDepthCount);
+            writeContext(i, windowFrame.Twb);
+        }
+    };
+
+    if (splitCacheableEncoder) {
+        if (addedKeyframe || mImpl->encoderSceneKeys.empty()) {
+            packHistoricalFrames();
+            if (!runHistoryEncoder()) {
+                mImpl->encoderSceneKeys.clear();
+                mImpl->encoderSceneValues.clear();
+                mImpl->historyCacheLayers = 0;
+                mImpl->historyCacheTokens = 0;
+                return false;
+            }
+        }
+
+        mImpl->rawDepthSequence = mImpl->rawDepth;
+        mImpl->temporalContext.resize(kTemporalContextDim);
+        writeContext(0, Twb);
+        if (!runCurrentEncoder()) {
+            return false;
+        }
+        // Historical KV are consumed inside the current encoder. Downstream
+        // The waypoint cost head always receives only the current frame's 48 tokens.
+        sceneKeys = mImpl->currentSceneKeys;
+        sceneValues = mImpl->currentSceneValues;
+    } else {
+        mImpl->rawDepthSequence.resize(kTemporalWindowSize * kRawDepthCount);
+        mImpl->temporalContext.resize(
+            kTemporalWindowSize * kTemporalContextDim);
+        packHistoricalFrames();
+        // Legacy monolithic encoders were trained with current as frame 5 and
+        // as their coordinate origin.
+        mImpl->rawDepthSequence.resize(kTemporalWindowSize * kRawDepthCount);
+        mImpl->temporalContext.resize(
+            kTemporalWindowSize * kTemporalContextDim);
+        std::copy(mImpl->rawDepth.begin(), mImpl->rawDepth.end(),
+                  mImpl->rawDepthSequence.begin() +
+                      kTemporalKeyframeCount * kRawDepthCount);
+        writeContext(kTemporalKeyframeCount, Twb);
+        if (!runLegacyEncoder(mImpl->encoderSession.get(), kTemporalWindowSize,
+                              mImpl->encoderSceneKeys,
+                              mImpl->encoderSceneValues)) {
+            mImpl->encoderSceneKeys.clear();
+            mImpl->encoderSceneValues.clear();
+            return false;
+        }
+        sceneKeys = mImpl->encoderSceneKeys;
+        sceneValues = mImpl->encoderSceneValues;
     }
-    sceneKeys = mImpl->encoderSceneKeys;
-    sceneValues = mImpl->encoderSceneValues;
-    sceneTwb = encoderReferenceTwb;
+    // Waypoint inputs and cost factors are trained in the live current-frame
+    // horizon. Only the encoder's relative-position context uses the queued
+    // reference keyframe.
+    sceneTwb = Twb;
     return true;
 }
 
@@ -542,10 +798,8 @@ bool DepthCostInference::QueryWithFeature(
     const std::vector<float> &sceneValues,
     const Eigen::Matrix4d &Twb,
     const std::vector<std::vector<double>> &refPath,
-    std::vector<std::vector<double>> &adjustedRefPath,
     std::vector<double> &coefficients, bool outputCostInWorldFrame) {
     std::lock_guard<std::mutex> lock(mImpl->queryMutex);
-    adjustedRefPath.clear();
     coefficients.clear();
     coefficients.resize(refPath.size() * kCoeffDim, 0.0);
 
@@ -613,77 +867,7 @@ bool DepthCostInference::QueryWithFeature(
             static_cast<int64_t>(refPath.size()),
             static_cast<int64_t>(kWaypointDim)};
         const char *mlpInputNames[] = {"scene_keys", "scene_values", "waypoint"};
-        adjustedRefPath = refPath;
-
-        if (mImpl->enableWaypointAdjustment) {
-            try {
-                if (!buildWaypointInput(refPath, mImpl->waypointInput)) {
-                    return false;
-                }
-
-                Ort::Value adjustmentFeatureTensor =
-                    Ort::Value::CreateTensor<float>(
-                        mImpl->memoryInfo,
-                        mImpl->repeatedSceneKeys.data(),
-                        mImpl->repeatedSceneKeys.size(),
-                        sceneKvShape.data(), sceneKvShape.size());
-                Ort::Value adjustmentValueTensor =
-                    Ort::Value::CreateTensor<float>(
-                        mImpl->memoryInfo,
-                        mImpl->repeatedSceneValues.data(),
-                        mImpl->repeatedSceneValues.size(),
-                        sceneKvShape.data(), sceneKvShape.size());
-                Ort::Value adjustmentWaypointTensor =
-                    Ort::Value::CreateTensor<float>(
-                        mImpl->memoryInfo, mImpl->waypointInput.data(),
-                        mImpl->waypointInput.size(), waypointShape.data(),
-                        waypointShape.size());
-                Ort::Value adjustmentInputs[] = {
-                    std::move(adjustmentFeatureTensor),
-                    std::move(adjustmentValueTensor),
-                    std::move(adjustmentWaypointTensor)};
-                const char *adjustmentOutputNames[] = {"waypoint_delta"};
-                const size_t expectedAdjustmentCount =
-                    refPath.size() * kAdjustmentDim;
-                mImpl->adjustmentOutput.resize(expectedAdjustmentCount);
-                std::array<int64_t, 2> adjustmentShape = {
-                    static_cast<int64_t>(refPath.size()),
-                    static_cast<int64_t>(kAdjustmentDim)};
-                Ort::Value adjustmentOutputTensor =
-                    Ort::Value::CreateTensor<float>(
-                        mImpl->memoryInfo, mImpl->adjustmentOutput.data(),
-                        mImpl->adjustmentOutput.size(), adjustmentShape.data(),
-                        adjustmentShape.size());
-                mImpl->adjustmentMlpSession->Run(
-                    Ort::RunOptions{nullptr}, mlpInputNames, adjustmentInputs, 3,
-                    adjustmentOutputNames, &adjustmentOutputTensor, 1);
-            } catch (const Ort::Exception &e) {
-                std::cerr << "[DepthCostInference] ONNX Runtime waypoint "
-                             "adjustment MLP failed: "
-                          << e.what() << std::endl;
-                return false;
-            }
-
-            for (size_t k = 0; k < adjustedRefPath.size(); ++k) {
-                const Eigen::Vector3d deltaHorizon(
-                    mImpl->adjustmentOutput[k * kAdjustmentDim + 0],
-                    mImpl->adjustmentOutput[k * kAdjustmentDim + 1],
-                    mImpl->adjustmentOutput[k * kAdjustmentDim + 2]);
-                if (!deltaHorizon.allFinite()) {
-                    std::cerr << "[DepthCostInference] non-finite waypoint "
-                                 "adjustment at index "
-                              << k << std::endl;
-                    return false;
-                }
-                const Eigen::Vector3d deltaWorld =
-                    horizonRotation * deltaHorizon;
-                adjustedRefPath[k][0] += deltaWorld.x();
-                adjustedRefPath[k][1] += deltaWorld.y();
-                adjustedRefPath[k][2] += deltaWorld.z();
-            }
-        }
-
-        if (!buildWaypointInput(adjustedRefPath, mImpl->waypointInput)) {
+        if (!buildWaypointInput(refPath, mImpl->waypointInput)) {
             return false;
         }
         Ort::Value fieldFeatureTensor = Ort::Value::CreateTensor<float>(
@@ -752,7 +936,6 @@ bool DepthCostInference::QueryWithFeature(
 bool DepthCostInference::Query(const cv::Mat &depthImage,
                                const Eigen::Matrix4d &Twb,
                                const std::vector<std::vector<double>> &refPath,
-                               std::vector<std::vector<double>> &adjustedRefPath,
                                std::vector<double> &coefficients) {
     std::vector<float> sceneKeys;
     std::vector<float> sceneValues;
@@ -762,5 +945,5 @@ bool DepthCostInference::Query(const cv::Mat &depthImage,
         return false;
     }
     return QueryWithFeature(sceneKeys, sceneValues, sceneTwb, refPath,
-                            adjustedRefPath, coefficients);
+                            coefficients);
 }

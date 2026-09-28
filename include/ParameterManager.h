@@ -49,8 +49,8 @@ public:
         double tauFitMaxApplyRate;
 
         std::string depthCostEncoderPath;
+        std::string depthCostCurrentEncoderPath;
         std::string depthCostMlpPath;
-        std::string depthCostAdjustmentMlpPath;
         double depthCostFovXHalfTan;
         double depthCostFovYHalfTan;
         double depthCostFovMaxDepth;
@@ -59,7 +59,6 @@ public:
         double droneRadius;
         double inflationCoefficient;
         double collisionRq;
-        bool enableWaypointAdjustment;
         int depthCostIntraOpThreads;
     };
     struct TaskParam {

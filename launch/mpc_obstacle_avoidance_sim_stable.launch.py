@@ -20,9 +20,6 @@ def generate_launch_description():
     stable_mlp = PathJoinSubstitution(
         [stable_model_dir, "depth2cost_mlp.onnx"]
     )
-    stable_adjustment_mlp = PathJoinSubstitution(
-        [stable_model_dir, "depth2cost_adjustment_mlp.onnx"]
-    )
     default_mpc_so = PathJoinSubstitution(
         [
             avoid_share,
@@ -41,11 +38,10 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "depth_cost_encoder_onnx", default_value=stable_encoder
             ),
-            DeclareLaunchArgument("depth_cost_mlp_onnx", default_value=stable_mlp),
             DeclareLaunchArgument(
-                "depth_cost_adjustment_mlp_onnx",
-                default_value=stable_adjustment_mlp,
+                "depth_cost_current_encoder_onnx", default_value=""
             ),
+            DeclareLaunchArgument("depth_cost_mlp_onnx", default_value=stable_mlp),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(common_launch),
                 launch_arguments={
@@ -53,8 +49,10 @@ def generate_launch_description():
                     "depth_cost_encoder_onnx": LaunchConfiguration(
                         "depth_cost_encoder_onnx"
                     ),
+                    "depth_cost_current_encoder_onnx": LaunchConfiguration(
+                        "depth_cost_current_encoder_onnx"
+                    ),
                     "depth_cost_mlp_onnx": LaunchConfiguration("depth_cost_mlp_onnx"),
-                    "depth_cost_adjustment_mlp_onnx": LaunchConfiguration("depth_cost_adjustment_mlp_onnx"),
                 }.items(),
             ),
         ]

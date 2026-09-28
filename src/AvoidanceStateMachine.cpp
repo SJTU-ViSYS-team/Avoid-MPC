@@ -150,21 +150,17 @@ void AvoidanceStateMachine::SetupMPC() {
 
     if (!mDepthCostInference.Initialize(
             con.depthCostEncoderPath, con.depthCostMlpPath,
-            con.depthCostAdjustmentMlpPath,
             Param::GetperceptionParam().Tbc,
             con.depthCostFovXHalfTan, con.depthCostFovYHalfTan,
             con.depthCostFovMaxDepth,
             con.depthCostKeyframeOverlapThreshold,
             con.depthCostSpeedMtp,
-            con.collisionRq, con.enableWaypointAdjustment,
-            con.depthCostIntraOpThreads)) {
+            con.collisionRq, con.depthCostIntraOpThreads,
+            con.depthCostCurrentEncoderPath)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
         throw std::runtime_error("failed to initialize depth2cost ONNX models");
     }
-    RCLCPP_INFO(mNodeHandle->get_logger(),
-                "\033[95m[MPC]\033[0m Learned waypoint adjustment ONNX is %s.",
-                con.enableWaypointAdjustment ? "enabled" : "disabled");
     RCLCPP_INFO(mNodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Frame temporal encoder ONNX is %s.",
                 "enabled");
@@ -342,8 +338,9 @@ void AvoidanceStateMachine::DepthEncoderLoop() {
                 std::memory_order_release);
         }
         RCLCPP_DEBUG(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Updated depth ViT KV window "
-                     "from current frame + keyframe ages [2, 4, 6, 9].");
+                     "\033[95m[MPC]\033[0m Updated cacheable depth KV: "
+                     "history ages [9, 6, 4, 2], newest keyframe reference, "
+                     "and current frame.");
     }
 }
 
@@ -418,28 +415,24 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
         return false;
     }
 
-    std::vector<std::vector<double>> adjustedRefPath;
     // Keep the learned cost in the current camera-frame Horizon frame. State and
     // reference conversion below puts every other MPC input in that frame too.
     if (!mDepthCostInference.QueryWithFeature(
             depthFrame->sceneKeys, depthFrame->sceneValues,
             depthFrame->sceneTwb,
-            mRefPath, adjustedRefPath, coefficients, false)) {
+            mRefPath, coefficients, false)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Collision-cost ViT query failed for latest frame window.");
         return false;
     }
     const std::size_t expectedCoefficientCount =
         static_cast<std::size_t>(mMpcN) * kCollisionCostCoeffDim;
-    if (adjustedRefPath.size() != mRefPath.size() ||
-        coefficients.size() != expectedCoefficientCount) {
+    if (coefficients.size() != expectedCoefficientCount) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
-                     "\033[95m[MPC]\033[0m Expected %zu adjusted waypoints and %zu collision-cost coefficients, got %zu and %zu.",
-                     mRefPath.size(), expectedCoefficientCount,
-                     adjustedRefPath.size(), coefficients.size());
+                     "\033[95m[MPC]\033[0m Expected %zu collision-cost coefficients, got %zu.",
+                     expectedCoefficientCount, coefficients.size());
         return false;
     }
-    mRefPath = std::move(adjustedRefPath);
     horizonTwb = depthFrame->sceneTwb;
     const HorizonFrame horizonFrame(horizonTwb);
     std::vector<std::vector<double>> horizonRefPath;

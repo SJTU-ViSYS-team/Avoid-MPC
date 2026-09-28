@@ -1,5 +1,86 @@
 {
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run2/model_final.pth",
+  "cacheable_frame_encoder": {
+    "attention_scope": "history_bidirectional; current attends cached history plus current",
+    "cache_invariant": "per-layer history_kv_independent_of_current_frame",
+    "cost_query_inputs": [
+      "scene_keys",
+      "scene_values",
+      "waypoint"
+    ],
+    "current_file": "depth2cost_current_encoder.onnx",
+    "current_frame_context_shape": [
+      "batch",
+      1,
+      7
+    ],
+    "current_input_names": [
+      "raw_depth",
+      "frame_context",
+      "history_keys",
+      "history_values"
+    ],
+    "current_kv_shape": [
+      "batch",
+      "tokens_per_frame",
+      256
+    ],
+    "current_output_names": [
+      "scene_keys",
+      "scene_values"
+    ],
+    "current_raw_depth_shape": [
+      "batch",
+      1,
+      1,
+      48,
+      64
+    ],
+    "frame_context": [
+      "body_rotation_column_2_x",
+      "body_rotation_column_2_y",
+      "body_rotation_column_2_z",
+      "relative_position_to_reference_keyframe_x",
+      "relative_position_to_reference_keyframe_y",
+      "relative_position_to_reference_keyframe_z",
+      "world_yaw_radians"
+    ],
+    "history_file": "depth2cost_history_encoder.onnx",
+    "history_frame_context_shape": [
+      "batch",
+      4,
+      7
+    ],
+    "history_input_names": [
+      "raw_depth",
+      "frame_context"
+    ],
+    "history_kv_shape": [
+      "batch",
+      "transformer_layers",
+      "4*tokens_per_frame",
+      256
+    ],
+    "history_output_names": [
+      "history_keys",
+      "history_values"
+    ],
+    "history_raw_depth_shape": [
+      "batch",
+      4,
+      1,
+      48,
+      64
+    ],
+    "interface": "split_history_cache_current_query_vit_encoder",
+    "query_scene_kv_shape": [
+      "batch",
+      "tokens_per_frame",
+      256
+    ],
+    "reference_depth_encoded": false,
+    "used_by": "cost_query"
+  },
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run5/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -103,90 +184,45 @@
       64
     ]
   },
-  "exported_at": "2026-09-26T15:17:44.802470+00:00",
+  "exported_at": "2026-09-28T04:00:01.814440+00:00",
   "files": {
-    "depth2cost_adjustment_mlp.onnx": "d21aeb7d94d193008e6144635aac84398e0f403973441558e0afe5489cf94456",
-    "depth2cost_encoder.onnx": "871e2289944c7ca7ed4da6bbcbd3c0f18b41d00b257b34217673b6394c9e335d",
-    "depth2cost_mlp.onnx": "8f2901a960398835e8ec8dd4bd3479389289d1be00206dafe6722f026f773cee"
-  },
-  "shared_frame_temporal_encoder": {
-    "causal": false,
-    "cost_query_inputs": [
-      "scene_keys",
-      "scene_values",
-      "waypoint"
-    ],
-    "file": "depth2cost_encoder.onnx",
-    "frame_context": [
-      "body_rotation_column_2_x",
-      "body_rotation_column_2_y",
-      "body_rotation_column_2_z",
-      "relative_position_to_frame_5_x",
-      "relative_position_to_frame_5_y",
-      "relative_position_to_frame_5_z",
-      "world_yaw_radians"
-    ],
-    "frame_context_shape": [
-      "batch",
-      5,
-      7
-    ],
-    "input_names": [
-      "raw_depth",
-      "frame_context"
-    ],
-    "interface": "depth_state_sequence_vit_kv_encoder",
-    "output_names": [
-      "scene_keys",
-      "scene_values"
-    ],
-    "query_frame_count": 1,
-    "query_frame_indices": [
-      4
-    ],
-    "raw_depth_shape": [
-      "batch",
-      5,
-      1,
-      48,
-      64
-    ],
-    "residual": false,
-    "scene_kv_shape": [
-      "batch",
-      "1*tokens_per_frame",
-      256
-    ],
-    "shared_by": [
-      "cost_query",
-      "waypoint_adjustment_query"
-    ]
+    "depth2cost_current_encoder.onnx": "aa772ab5c60d3b2c38b288724526720cdfed65dc10bf7d9429e450c6d08e5e49",
+    "depth2cost_history_encoder.onnx": "d0be65f88a09d8c239cefa1d324c581238b15157d488e093aa49064bc773da99",
+    "depth2cost_mlp.onnx": "3f7419182e041b37cdb389e17ccf6e8f577c3e16f311ea5bc76baf2db13d8c08"
   },
   "temporal_window": {
-    "context_frame_count": 5,
+    "cached_kv_frame_indices": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "current_frame_index": 5,
     "deployment_overlap_threshold": 0.85,
     "deployment_sampling": "latest_keyframe_fov_overlap",
     "deployment_sequence": [
-      "five_keyframes"
+      "four_historical_keyframes",
+      "newest_reference_keyframe_pose_only",
+      "current_frame"
     ],
     "deployment_startup": "repeat_current_frame",
-    "encoder_execution": "on_keyframe_insertion_with_kv_cache",
-    "query_frames": [
-      4
+    "encoder_execution": {
+      "current": "every_processed_frame",
+      "history": "only_on_keyframe_insertion"
+    },
+    "history_frame_indices": [
+      0,
+      1,
+      2,
+      3
     ],
-    "size": 5,
+    "query_output_frame_indices": [
+      5
+    ],
+    "reference_frame_index": 4,
+    "size": 6,
     "tokens_per_frame": 48,
-    "training_sampling": "random_chronological_frames"
-  },
-  "waypoint_adjustment": {
-    "collision_scope": "original_waypoint_inside_collision_query_radius",
-    "feature_encoder": "depth2cost_encoder.onnx",
-    "feature_source": "shared_temporal_scene_kv",
-    "output_dim": 3,
-    "output_frame": "horizon",
-    "output_name": "waypoint_delta",
-    "regularization": "mean_squared_waypoint_delta_norm",
-    "training_supervision": "endpoint_collision_cost"
+    "training_sampling": "six_random_chronological_frames"
   },
   "waypoint_input": [
     "horizon_waypoint_x",

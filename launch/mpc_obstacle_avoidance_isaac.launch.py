@@ -27,6 +27,9 @@ def launch_setup(context):
     # removed. Both controllers must consume that same frame (including height).
     # DiffLab resets in flight at 1.2 m; enter hover without an extra ascent.
     ctrl.update(use_global_odom=True, auto_takeoff_height=0.0)
+    history_encoder = share / "models/depth2cost_history_encoder.onnx"
+    current_encoder = share / "models/depth2cost_current_encoder.onnx"
+    use_cacheable_encoder = history_encoder.is_file() and current_encoder.is_file()
     mpc.update(
         task="forward", height=float(value("height")),
         goal_x=float(value("goal_x")), 
@@ -35,12 +38,24 @@ def launch_setup(context):
             share
             / "so/acados_mpc_collision_cost_v1/libavoid_mpc_acados.so"
         ),
-        depth_cost_encoder_onnx=str(share / "models/depth2cost_encoder.onnx"),
+        depth_cost_encoder_onnx=str(
+            history_encoder
+            if use_cacheable_encoder
+            else share / "models/depth2cost_encoder.onnx"
+        ),
+        depth_cost_current_encoder_onnx=(
+            str(current_encoder) if use_cacheable_encoder else ""
+        ),
         depth_cost_mlp_onnx=str(share / "models/depth2cost_mlp.onnx"),
-        depth_cost_adjustment_mlp_onnx=str(share / "models/depth2cost_adjustment_mlp.onnx"),
     )
-    for key in ("mpc_so", "depth_cost_encoder_onnx", "depth_cost_mlp_onnx",
-                "depth_cost_adjustment_mlp_onnx"):
+    required_model_paths = [
+        "mpc_so",
+        "depth_cost_encoder_onnx",
+        "depth_cost_mlp_onnx",
+    ]
+    if mpc["depth_cost_current_encoder_onnx"]:
+        required_model_paths.append("depth_cost_current_encoder_onnx")
+    for key in required_model_paths:
         if not Path(mpc[key]).is_file():
             raise FileNotFoundError(mpc[key])
     nodes = [Node(

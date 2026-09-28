@@ -82,8 +82,10 @@ avoid_mpc:
     only_trust_vel: false
 
     depth_cost_encoder_onnx: ""
+    # Optional split current-frame encoder. Empty selects the legacy monolithic
+    # encoder; new cacheable model bundles set this path explicitly.
+    depth_cost_current_encoder_onnx: ""
     depth_cost_mlp_onnx: ""
-    depth_cost_adjustment_mlp_onnx: ""
     depth_cost_fov_x_half_tan: 1.0
     depth_cost_fov_y_half_tan: 1.0
     depth_cost_fov_max_depth: 24.0
@@ -91,6 +93,5 @@ avoid_mpc:
     # of the current frame's FOV volume. Must stay below 0.90.
     depth_cost_keyframe_overlap_threshold: 0.9
     depth_cost_speed_mtp: 2.0
-    enable_waypoint_adjustment: true
     # Four threads minimized encoder/query latency on the deployment CPU.
     depth_cost_intra_op_threads: 4

@@ -109,10 +109,10 @@ void ParameterManager::SetupConParam(
 
     ReadParam(nodeHandle, "depth_cost_encoder_onnx", con.depthCostEncoderPath,
               std::string());
+    ReadParam(nodeHandle, "depth_cost_current_encoder_onnx",
+              con.depthCostCurrentEncoderPath, std::string());
     ReadParam(nodeHandle, "depth_cost_mlp_onnx", con.depthCostMlpPath,
               std::string());
-    ReadParam(nodeHandle, "depth_cost_adjustment_mlp_onnx",
-              con.depthCostAdjustmentMlpPath, std::string());
     ReadParam(nodeHandle, "depth_cost_fov_x_half_tan",
               con.depthCostFovXHalfTan, 1.0);
     ReadParam(nodeHandle, "depth_cost_fov_y_half_tan",
@@ -127,8 +127,6 @@ void ParameterManager::SetupConParam(
               con.inflationCoefficient, 0.5);
     con.collisionRq =
         con.droneRadius + con.inflationCoefficient + con.speed * con.dt;
-    ReadParam(nodeHandle, "enable_waypoint_adjustment",
-              con.enableWaypointAdjustment, true);
     ReadParam(nodeHandle, "depth_cost_intra_op_threads",
               con.depthCostIntraOpThreads, 4);
     RCLCPP_INFO(nodeHandle->get_logger(),

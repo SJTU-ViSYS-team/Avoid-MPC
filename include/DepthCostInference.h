@@ -12,12 +12,11 @@ public:
     ~DepthCostInference();
 
     bool Initialize(const std::string &encoderPath, const std::string &mlpPath,
-                    const std::string &adjustmentMlpPath,
                     const Eigen::Matrix4d &Tbc, double fovXHalfTan,
                     double fovYHalfTan, double fovMaxDepth,
                     double keyframeOverlapThreshold, double speedMtp,
-                    double collisionRq, bool enableWaypointAdjustment,
-                    int intraOpThreads = 4);
+                    double collisionRq, int intraOpThreads = 4,
+                    const std::string &currentEncoderPath = std::string());
     bool IsReady() const;
 
     static Eigen::Matrix3d MakeHorizonRotation(const Eigen::Matrix4d &Twb);
@@ -36,12 +35,10 @@ public:
                           const std::vector<float> &sceneValues,
                           const Eigen::Matrix4d &Twb,
                           const std::vector<std::vector<double>> &refPath,
-                          std::vector<std::vector<double>> &adjustedRefPath,
                           std::vector<double> &coefficients,
                           bool outputCostInWorldFrame = true);
     bool Query(const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
                const std::vector<std::vector<double>> &refPath,
-               std::vector<std::vector<double>> &adjustedRefPath,
                std::vector<double> &coefficients);
 
 private:

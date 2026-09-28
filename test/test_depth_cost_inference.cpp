@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <gtest/gtest.h>
@@ -84,7 +85,7 @@ double EvaluateFactorCost(const std::vector<double> &factors,
 }
 } // namespace
 
-TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
+TEST(DepthCostInferenceTest, RunsEncoderAndCostQueryHead) {
     if (!DeployedModelUsesFactorizedCost() ||
         !DeployedModelUsesVelocityWaypoint() ||
         !std::ifstream(ModelPath("depth2cost_encoder.onnx")).good()) {
@@ -95,9 +96,8 @@ TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
     ASSERT_TRUE(inference.Initialize(
         ModelPath("depth2cost_encoder.onnx"),
         ModelPath("depth2cost_mlp.onnx"),
-        ModelPath("depth2cost_adjustment_mlp.onnx"),
         Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
-        true, 1));
+        1));
 
     cv::Mat depth(48, 64, CV_32FC1, cv::Scalar(10.0F));
     const Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
@@ -145,39 +145,27 @@ TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
         {1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0},
         {2.0, 0.2, 1.0, 2.0, 0.1, 0.0, 0.0, 0.0, 0.0},
     };
-    std::vector<std::vector<double>> adjustedReferences;
     std::vector<double> coefficients;
     ASSERT_TRUE(inference.QueryWithFeature(
         sceneKeys, sceneValues, Eigen::Matrix4d::Identity(),
-        references, adjustedReferences, coefficients));
+        references, coefficients));
 
-    ASSERT_EQ(adjustedReferences.size(), references.size());
     ASSERT_EQ(coefficients.size(), references.size() * 28U);
     for (double coefficient : coefficients) {
         EXPECT_TRUE(std::isfinite(coefficient));
     }
-    for (const auto &reference : adjustedReferences) {
-        ASSERT_GE(reference.size(), 3U);
-        EXPECT_TRUE(std::isfinite(reference[0]));
-        EXPECT_TRUE(std::isfinite(reference[1]));
-        EXPECT_TRUE(std::isfinite(reference[2]));
-    }
-
     Eigen::Matrix4d queryTwb = Eigen::Matrix4d::Identity();
     queryTwb.block<3, 3>(0, 0) =
         Eigen::AngleAxisd(0.7, Eigen::Vector3d::UnitZ()).toRotationMatrix();
     queryTwb.block<3, 1>(0, 3) = Eigen::Vector3d(0.3, -0.2, 0.1);
-    std::vector<std::vector<double>> worldAdjustedReferences;
-    std::vector<std::vector<double>> horizonAdjustedReferences;
     std::vector<double> worldCoefficients;
     std::vector<double> horizonCoefficients;
     ASSERT_TRUE(inference.QueryWithFeature(
         sceneKeys, sceneValues, queryTwb, references,
-        worldAdjustedReferences, worldCoefficients, true));
+        worldCoefficients, true));
     ASSERT_TRUE(inference.QueryWithFeature(
         sceneKeys, sceneValues, queryTwb, references,
-        horizonAdjustedReferences, horizonCoefficients, false));
-    EXPECT_EQ(worldAdjustedReferences, horizonAdjustedReferences);
+        horizonCoefficients, false));
     const Eigen::Matrix3d horizonRotation =
         DepthCostInference::MakeHorizonRotation(queryTwb);
     const Eigen::Vector3d deltaWorld(0.4, -0.3, 0.2);
@@ -222,12 +210,10 @@ TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
     });
     auto queryFuture = std::async(std::launch::async, [&] {
         for (int iteration = 0; iteration < 10; ++iteration) {
-            std::vector<std::vector<double>> concurrentAdjusted;
             std::vector<double> concurrentCoefficients;
             if (!inference.QueryWithFeature(
                     sceneKeys, sceneValues, queryTwb, references,
-                    concurrentAdjusted, concurrentCoefficients, false) ||
-                concurrentAdjusted.size() != references.size() ||
+                    concurrentCoefficients, false) ||
                 concurrentCoefficients.size() != references.size() * 28U) {
                 return false;
             }
@@ -236,6 +222,48 @@ TEST(DepthCostInferenceTest, RunsSharedEncoderAndIndependentQueryHeads) {
     });
     EXPECT_TRUE(encoderFuture.get());
     EXPECT_TRUE(queryFuture.get());
+}
+
+TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly) {
+    const char *testDir = std::getenv("DEPTH2COST_CACHEABLE_TEST_DIR");
+    if (testDir == nullptr || *testDir == '\0') {
+        GTEST_SKIP() << "set DEPTH2COST_CACHEABLE_TEST_DIR to a split ONNX bundle";
+    }
+    const auto path = [&](const char *name) {
+        return std::string(testDir) + "/" + name;
+    };
+    DepthCostInference inference;
+    ASSERT_TRUE(inference.Initialize(
+        path("depth2cost_history_encoder.onnx"),
+        path("depth2cost_mlp.onnx"),
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
+        1, path("depth2cost_current_encoder.onnx")));
+
+    cv::Mat firstDepth(48, 64, CV_32FC1, cv::Scalar(8.0F));
+    cv::Mat secondDepth(48, 64, CV_32FC1, cv::Scalar(12.0F));
+    std::vector<float> firstKeys, firstValues, secondKeys, secondValues;
+    Eigen::Matrix4d firstReference = Eigen::Matrix4d::Identity();
+    Eigen::Matrix4d secondReference = Eigen::Matrix4d::Identity();
+    const Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
+    Eigen::Matrix4d currentPose = pose;
+    currentPose(0, 3) = 0.05;
+    ASSERT_TRUE(inference.ExtractTemporalFeatures(
+        firstDepth, pose, firstKeys, firstValues, firstReference));
+    ASSERT_TRUE(inference.ExtractTemporalFeatures(
+        secondDepth, currentPose, secondKeys, secondValues, secondReference));
+
+    constexpr std::size_t kTokensPerFrame = 48U;
+    constexpr std::size_t kFeatureDim = 256U;
+    constexpr std::size_t kCurrentElements =
+        kTokensPerFrame * kFeatureDim;
+    ASSERT_EQ(firstKeys.size(), kCurrentElements);
+    ASSERT_EQ(firstValues.size(), kCurrentElements);
+    ASSERT_EQ(secondKeys.size(), kCurrentElements);
+    ASSERT_EQ(secondValues.size(), kCurrentElements);
+    EXPECT_TRUE(firstReference.isApprox(pose));
+    EXPECT_TRUE(secondReference.isApprox(currentPose));
+    EXPECT_FALSE(std::equal(firstKeys.begin(), firstKeys.end(),
+                            secondKeys.begin()));
 }
 
 TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
@@ -247,8 +275,8 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
     DepthCostInference inference;
     ASSERT_TRUE(inference.Initialize(
         ModelPath("depth2cost_encoder.onnx"), ModelPath("depth2cost_mlp.onnx"),
-        "", Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
-        false, 1));
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
+        1));
     EXPECT_FALSE(inference.HasFullTemporalWindow());
 
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "keyframe_sampling_test");
