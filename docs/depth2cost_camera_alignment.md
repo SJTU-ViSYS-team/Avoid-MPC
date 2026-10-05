@@ -43,11 +43,21 @@ depth2cost_current_encoder.onnx
 
 depth2cost_mlp.onnx
   scene_keys/scene_values: [batch,48,256]
-  waypoint:                [batch,7]
+  waypoint:                [batch,8]
   cost_factors:            [batch,28]
 ```
 
+部署端的 token 特征维度由模型包决定。MPC 参数 `depth_cost_feature_dim`
+必须与导出清单中的 `cacheable_frame_encoder.feature_dim` 一致；模型加载时会
+核对 ONNX 张量末维。当前 latest 包使用 run5，因此该参数为 256；新训练默认
+仍为 96。
+
 历史图只在新关键帧插入时运行；当前帧图每次处理深度时运行。最新关键帧的位姿是相对位置基准，但它的深度不进入 encoder。查询直接以原 MPC 参考路径为条件，不生成或应用航点偏移。
+
+航点输入为 `[水平系位置 xyz, 水平系速度 xyz, r_q, normalized_max_speed]`。
+第八维为 `clamp(speed / (6.0 * depth_cost_speed_mtp), 0, 1)`，配置中的
+`speed` 同时作为实际速度限值。网络输出的 `q,g,b` 先还原为 `Q,g,B`，
+再将全部 28 个多项式系数乘实际 `speed` 后送入 MPC。旧 7 维模型包需重新训练。
 
 ## 导出与验证
 
@@ -55,7 +65,7 @@ depth2cost_mlp.onnx
 
 ```bash
 python /home/zlz/depth2cost/export_depth2cost_onnx.py \
-  --onnx_dir /home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run4 \
+  --onnx_dir /home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run5 \
   --deploy_dir /home/zlz/avoid-mpc-ws/src/avoid_mpc/models
 ```
 

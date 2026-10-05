@@ -54,6 +54,98 @@ int main() {
               << ", " << first_control[1] << ", " << first_control[2]
               << "] objective=" << objective
               << " latency_ms=" << elapsed_ms << '\n';
+
+    const double lower[3] = {-5.0, -5.0, 5.0};
+    const double upper[3] = {5.0, 5.0, 15.0};
+    if (avoid_mpc_acados_set_control_bounds(solver, lower, upper) != 0) {
+        avoid_mpc_acados_destroy(solver);
+        return 4;
+    }
+    // At hover, acceleration lag prevents a small backward velocity from
+    // being cancelled in one step. These feasible recovery cases used to
+    // fail with ACADOS_MINSTEP because predicted positions had an x bound.
+    // Also exercise a negative origin and forward/backward tracking targets.
+    const double regression_cases[][4] = {
+        {0.0, -0.02, -0.1, 0.0},
+        {-0.001, -0.02, -0.1, 0.0},
+        {-1.5, 0.0, 0.0, -2.0},
+        {2.5, 0.0, 0.0, -2.0},
+        {1.0, 0.0, 0.0, 2.0},
+    };
+    for (const auto &regression_case : regression_cases) {
+        const double initial_x = regression_case[0];
+        const double target_delta = regression_case[3];
+        problem[0] = initial_x;
+        problem[3] = regression_case[1];
+        problem[6] = regression_case[2];
+        for (int stage = 0; stage < n; ++stage) {
+            problem[9 + stage * 9] = initial_x + target_delta;
+        }
+        problem[target_offset] = initial_x + target_delta;
+        problem[weights_offset] = 50.0;
+        problem[weights_offset + 9] = 20.0;
+        problem[weights_offset + 21] = 0.0;
+        for (int stage = 0; stage <= n; ++stage) {
+            for (int axis = 0; axis < 9; ++axis) {
+                state_trajectory[stage * 9 + axis] = axis == 0 ? initial_x : 0.0;
+            }
+        }
+        for (int stage = 0; stage < n; ++stage) {
+            control_trajectory[stage * 3] = 0.0;
+            control_trajectory[stage * 3 + 1] = 0.0;
+            control_trajectory[stage * 3 + 2] = 9.81;
+        }
+        if (avoid_mpc_acados_set_warm_start(
+                solver, state_trajectory.data(), state_trajectory.size(),
+                control_trajectory.data(), control_trajectory.size()) != 0) {
+            std::cerr << "could not initialize recovery regression case\n";
+            avoid_mpc_acados_destroy(solver);
+            return 4;
+        }
+        const int recovery_status = avoid_mpc_acados_solve(
+            solver, problem.data(), problem_size, first_control,
+            state_trajectory.data(), state_trajectory.size(),
+            control_trajectory.data(), control_trajectory.size(),
+            &objective, &elapsed_ms);
+        if (recovery_status != 0 || !std::isfinite(objective)) {
+            std::cerr << "recovery regression solve failed: "
+                      << avoid_mpc_acados_status_string(recovery_status) << '\n';
+            avoid_mpc_acados_destroy(solver);
+            return 5;
+        }
+        for (int stage = 0; stage <= n; ++stage) {
+            for (int axis = 0; axis < 9; ++axis) {
+                const double value = state_trajectory[stage * 9 + axis];
+                if (!std::isfinite(value) ||
+                    (stage == 0 && std::abs(value - problem[axis]) > 1.0e-6)) {
+                    std::cerr << "invalid state at stage " << stage << '\n';
+                    avoid_mpc_acados_destroy(solver);
+                    return 6;
+                }
+            }
+        }
+        for (int stage = 0; stage < n; ++stage) {
+            for (int axis = 0; axis < 3; ++axis) {
+                const double value = control_trajectory[stage * 3 + axis];
+                if (!std::isfinite(value) || value < lower[axis] - 1.0e-6 ||
+                    value > upper[axis] + 1.0e-6) {
+                    std::cerr << "invalid control at stage " << stage << '\n';
+                    avoid_mpc_acados_destroy(solver);
+                    return 7;
+                }
+            }
+        }
+        if ((target_delta > 0.0 && state_trajectory[n * 9] <= initial_x + 0.1) ||
+            (target_delta < 0.0 && state_trajectory[n * 9] >= initial_x - 0.1) ||
+            (regression_case[1] < 0.0 && state_trajectory[9] >= initial_x)) {
+            std::cerr << "position bounds unexpectedly prevented movement\n";
+            avoid_mpc_acados_destroy(solver);
+            return 7;
+        }
+        std::cout << "recovery regression passed: x0=" << initial_x
+                  << " first_x=" << state_trajectory[9]
+                  << " terminal_x=" << state_trajectory[n * 9] << '\n';
+    }
     avoid_mpc_acados_destroy(solver);
     return 0;
 }

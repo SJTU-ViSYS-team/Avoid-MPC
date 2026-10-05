@@ -56,6 +56,7 @@ public:
         double depthCostFovMaxDepth;
         double depthCostKeyframeOverlapThreshold;
         double depthCostSpeedMtp;
+        int depthCostFeatureDim;
         double droneRadius;
         double inflationCoefficient;
         double collisionRq;

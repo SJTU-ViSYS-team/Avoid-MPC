@@ -122,6 +122,8 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "depth_cost_keyframe_overlap_threshold",
               con.depthCostKeyframeOverlapThreshold, 0.85);
     ReadParam(nodeHandle, "depth_cost_speed_mtp", con.depthCostSpeedMtp, 2.0);
+    ReadParam(nodeHandle, "depth_cost_feature_dim", con.depthCostFeatureDim,
+              96);
     ReadParam(nodeHandle, "drone_radius", con.droneRadius, 0.3);
     ReadParam(nodeHandle, "inflation_coefficient",
               con.inflationCoefficient, 0.5);

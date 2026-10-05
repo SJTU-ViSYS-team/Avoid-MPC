@@ -18,14 +18,13 @@
 #include <onnxruntime_cxx_api.h>
 
 namespace {
-constexpr size_t kWaypointDim = 7;
+constexpr size_t kWaypointDim = 8;
 constexpr size_t kStateCostDim = 6;
 constexpr size_t kQFactorDim = 21;
 constexpr size_t kLinearFactorDim = kStateCostDim;
 constexpr size_t kCoeffDim = kQFactorDim + kLinearFactorDim + 1;
 constexpr std::array<double, kStateCostDim> kQDiagonalRegularizer = {
     0.1, 0.1, 0.1, 0.001, 0.1, 0.1};
-constexpr size_t kSceneFeatureDim = 256;
 constexpr size_t kTemporalContextDim = 7;
 // Keyframe ages count backwards from the newest keyframe insertion (age 0).
 // The encoder receives these four historical keyframes in chronological order,
@@ -37,7 +36,7 @@ constexpr size_t kTemporalWindowSize = kTemporalKeyframeCount + 1;
 constexpr size_t kKeyframeQueueSize = kEncoderKeyframeAges.back() + 1;
 constexpr size_t kQueryFrameCount = 1;
 constexpr size_t kSceneTokensPerFrame = 48;
-constexpr double kVelocityInputScaleMultiplier = 5.5;
+constexpr double kMaxSpeedInputScaleMultiplier = 6.0;
 constexpr int kRawDepthWidth = 64;
 constexpr int kRawDepthHeight = 48;
 constexpr size_t kRawDepthCount = kRawDepthWidth * kRawDepthHeight;
@@ -45,9 +44,11 @@ constexpr size_t kRawDepthCount = kRawDepthWidth * kRawDepthHeight;
 
 struct DepthCostInference::Impl {
     double fovXHalfTan = 1.0;
-    double speedScale = 11.0;
+    double speedScale = 12.0;
+    double maxSpeed = 2.0;
     double collisionRq = 1.0;
     double keyframeOverlapThreshold = 0.85;
+    std::size_t sceneFeatureDim = 0;
     bool ready = false;
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "depth_cost_inference"};
@@ -104,14 +105,18 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                                     double fovMaxDepth,
                                     double keyframeOverlapThreshold,
                                     double speedMtp,
+                                    double maxSpeed,
                                     double collisionRq,
+                                    int featureDim,
                                     int intraOpThreads,
                                     const std::string &currentEncoderPath) {
     mImpl->ready = false;
     mImpl->fovXHalfTan = fovXHalfTan;
-    mImpl->speedScale = speedMtp * kVelocityInputScaleMultiplier;
+    mImpl->speedScale = speedMtp * kMaxSpeedInputScaleMultiplier;
+    mImpl->maxSpeed = maxSpeed;
     mImpl->collisionRq = collisionRq;
     mImpl->keyframeOverlapThreshold = keyframeOverlapThreshold;
+    mImpl->sceneFeatureDim = 0;
     mImpl->encoderSession.reset();
     mImpl->currentEncoderSession.reset();
     mImpl->temporalFrames.clear();
@@ -123,14 +128,17 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
     mImpl->historyCacheTokens = 0;
 
     if (!Tbc.allFinite() || fovYHalfTan <= 0.0 || fovMaxDepth <= 0.0 ||
-        keyframeOverlapThreshold < 0.0) {
-        std::cerr << "[DepthCostInference] invalid FOV/keyframe parameters."
+        keyframeOverlapThreshold < 0.0 || featureDim <= 0) {
+        std::cerr << "[DepthCostInference] invalid FOV/keyframe/feature "
+                     "parameters."
                   << std::endl;
         return false;
     }
+    mImpl->sceneFeatureDim = static_cast<std::size_t>(featureDim);
     mImpl->depthFov.Configure(Tbc, fovXHalfTan, fovYHalfTan, fovMaxDepth);
 
-    if (mImpl->speedScale <= 0.0 || mImpl->collisionRq < 0.0) {
+    if (!std::isfinite(mImpl->speedScale) || mImpl->speedScale <= 0.0 ||
+        mImpl->collisionRq < 0.0) {
         std::cerr << "[DepthCostInference] speedMtp must be positive and "
                      "collisionRq must be non-negative."
                   << std::endl;
@@ -216,15 +224,17 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                 mImpl->currentEncoderSession->GetOutputTypeInfo(0)
                     .GetTensorTypeAndShapeInfo().GetShape();
             if (historyShape.size() != 4 ||
-                historyShape[3] != static_cast<int64_t>(kSceneFeatureDim) ||
+                historyShape[3] !=
+                    static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 currentHistoryShape.size() != 4 ||
                 currentHistoryShape[3] !=
-                    static_cast<int64_t>(kSceneFeatureDim) ||
+                    static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 currentOutputShape.size() != 3 ||
                 currentOutputShape[2] !=
-                    static_cast<int64_t>(kSceneFeatureDim)) {
+                    static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                 std::cerr << "[DepthCostInference] invalid split encoder KV "
-                             "tensor contract."
+                             "tensor contract for configured feature_dim="
+                          << mImpl->sceneFeatureDim << "."
                           << std::endl;
                 mImpl->encoderSession.reset();
                 mImpl->currentEncoderSession.reset();
@@ -248,6 +258,18 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                           << " must have inputs [scene_keys, scene_values, "
                              "waypoint]."
                           << std::endl;
+                return false;
+            }
+            const auto keyShape =
+                session.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+            const auto valueShape =
+                session.GetInputTypeInfo(1).GetTensorTypeAndShapeInfo().GetShape();
+            if (keyShape.size() != 3 || valueShape.size() != 3 ||
+                keyShape[2] != static_cast<int64_t>(mImpl->sceneFeatureDim) ||
+                valueShape[2] != static_cast<int64_t>(mImpl->sceneFeatureDim)) {
+                std::cerr << "[DepthCostInference] " << modelName
+                          << " expects " << mImpl->sceneFeatureDim
+                          << "-dimensional scene K/V tokens." << std::endl;
                 return false;
             }
             const auto waypointShape =
@@ -292,7 +314,7 @@ DepthCostInference::MakeHorizonRotation(const Eigen::Matrix4d &Twb) {
 bool DepthCostInference::TransformCostFactorsToWorld(
     const std::vector<double> &localFactors,
     const Eigen::Matrix4d &Twb,
-    std::vector<double> &worldCoefficients) {
+    std::vector<double> &worldCoefficients, double maxSpeed) {
     if (localFactors.size() != kCoeffDim || !Twb.allFinite()) {
         return false;
     }
@@ -352,6 +374,11 @@ bool DepthCostInference::TransformCostFactorsToWorld(
     }
     const double b = localFactors[kQFactorDim + kLinearFactorDim];
     worldCoefficients.back() = 0.25 * localG.dot(qInverseG) + b * b;
+    // Scale the reconstructed polynomial, including its regularizer and B.
+    // Scaling raw q,g,b factors would not yield maxSpeed * cost.
+    for (double &coefficient : worldCoefficients) {
+        coefficient *= maxSpeed * maxSpeed;
+    }
     return true;
 }
 
@@ -536,7 +563,8 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 if (shape.size() != 3 || shape[0] != 1 ||
                     shape[1] <= 0 ||
                     shape[1] % static_cast<int64_t>(frameCount) != 0 ||
-                    shape[2] != static_cast<int64_t>(kSceneFeatureDim)) {
+                    shape[2] !=
+                        static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                     return false;
                 }
                 const std::size_t elementCount = info.GetElementCount();
@@ -547,12 +575,12 @@ bool DepthCostInference::ExtractTemporalFeatures(
                     kQueryFrameCount * tokensPerFrame;
                 if (static_cast<std::size_t>(shape[1]) < keptTokenCount ||
                     elementCount != static_cast<std::size_t>(shape[1]) *
-                                        kSceneFeatureDim) {
+                                        mImpl->sceneFeatureDim) {
                     return false;
                 }
                 const std::size_t firstQueryElement =
                     (static_cast<std::size_t>(shape[1]) - keptTokenCount) *
-                    kSceneFeatureDim;
+                    mImpl->sceneFeatureDim;
                 destination.assign(data + firstQueryElement,
                                   data + elementCount);
                 return std::all_of(destination.begin(), destination.end(),
@@ -608,14 +636,15 @@ bool DepthCostInference::ExtractTemporalFeatures(
                     kTemporalKeyframeCount * kSceneTokensPerFrame;
                 if (shape.size() != 4 || shape[0] != 1 || shape[1] <= 0 ||
                     shape[2] != static_cast<int64_t>(expectedTokens) ||
-                    shape[3] != static_cast<int64_t>(kSceneFeatureDim)) {
+                    shape[3] !=
+                        static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                     return false;
                 }
                 const std::size_t layerCount =
                     static_cast<std::size_t>(shape[1]);
                 const std::size_t elementCount = info.GetElementCount();
                 if (elementCount != layerCount * expectedTokens *
-                                        kSceneFeatureDim) {
+                                        mImpl->sceneFeatureDim) {
                     return false;
                 }
                 const float *data = output.GetTensorData<float>();
@@ -658,7 +687,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
         const std::array<int64_t, 4> historyShape = {
             1, static_cast<int64_t>(mImpl->historyCacheLayers),
             static_cast<int64_t>(mImpl->historyCacheTokens),
-            static_cast<int64_t>(kSceneFeatureDim)};
+            static_cast<int64_t>(mImpl->sceneFeatureDim)};
         Ort::Value depthTensor = Ort::Value::CreateTensor<float>(
             mImpl->memoryInfo, mImpl->rawDepthSequence.data(),
             mImpl->rawDepthSequence.size(), depthShape.data(), depthShape.size());
@@ -694,7 +723,8 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 const auto shape = info.GetShape();
                 if (shape.size() != 3 || shape[0] != 1 ||
                     shape[1] != static_cast<int64_t>(kSceneTokensPerFrame) ||
-                    shape[2] != static_cast<int64_t>(kSceneFeatureDim)) {
+                    shape[2] !=
+                        static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                     return false;
                 }
                 const std::size_t elementCount = info.GetElementCount();
@@ -805,7 +835,7 @@ bool DepthCostInference::QueryWithFeature(
 
     const size_t sceneFeatureCount = sceneKeys.size();
     if (!mImpl->ready || sceneFeatureCount == 0 ||
-        sceneFeatureCount % kSceneFeatureDim != 0 ||
+        sceneFeatureCount % mImpl->sceneFeatureDim != 0 ||
         sceneValues.size() != sceneFeatureCount || refPath.empty()) {
         return false;
     }
@@ -846,6 +876,8 @@ bool DepthCostInference::QueryWithFeature(
                     static_cast<float>(velocityLocal.z());
                 waypointInput[k * kWaypointDim + 6] =
                     static_cast<float>(mImpl->collisionRq);
+                waypointInput[k * kWaypointDim + 7] = static_cast<float>(
+                    std::clamp(mImpl->maxSpeed / mImpl->speedScale, 0.0, 1.0));
             }
             return true;
         };
@@ -861,8 +893,8 @@ bool DepthCostInference::QueryWithFeature(
 
         std::array<int64_t, 3> sceneKvShape = {
             static_cast<int64_t>(refPath.size()),
-            static_cast<int64_t>(sceneFeatureCount / kSceneFeatureDim),
-            static_cast<int64_t>(kSceneFeatureDim)};
+            static_cast<int64_t>(sceneFeatureCount / mImpl->sceneFeatureDim),
+            static_cast<int64_t>(mImpl->sceneFeatureDim)};
         std::array<int64_t, 2> waypointShape = {
             static_cast<int64_t>(refPath.size()),
             static_cast<int64_t>(kWaypointDim)};
@@ -915,7 +947,8 @@ bool DepthCostInference::QueryWithFeature(
             const Eigen::Matrix4d coefficientFrame =
                 outputCostInWorldFrame ? Twb : Eigen::Matrix4d::Identity();
             if (!TransformCostFactorsToWorld(
-                    localFactors, coefficientFrame, costCoefficients)) {
+                    localFactors, coefficientFrame, costCoefficients,
+                    mImpl->maxSpeed)) {
                 std::cerr << "[DepthCostInference] failed to transform "
                              "collision-cost factors for waypoint "
                           << k << std::endl;

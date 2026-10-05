@@ -22,7 +22,7 @@
     "current_kv_shape": [
       "batch",
       "tokens_per_frame",
-      256
+      192
     ],
     "current_output_names": [
       "scene_keys",
@@ -35,6 +35,7 @@
       48,
       64
     ],
+    "feature_dim": 192,
     "frame_context": [
       "body_rotation_column_2_x",
       "body_rotation_column_2_y",
@@ -58,7 +59,7 @@
       "batch",
       "transformer_layers",
       "4*tokens_per_frame",
-      256
+      192
     ],
     "history_output_names": [
       "history_keys",
@@ -75,12 +76,12 @@
     "query_scene_kv_shape": [
       "batch",
       "tokens_per_frame",
-      256
+      192
     ],
     "reference_depth_encoded": false,
     "used_by": "cost_query"
   },
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run5/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run13/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -102,6 +103,7 @@
       "vy",
       "vz"
     ],
+    "deployment_scaling": "multiply_reconstructed_Q_g_B_by_actual_max_speed",
     "linear_term": "g_transpose_x",
     "mpc_form": "x_transpose_Q_x_plus_g_transpose_x_plus_B",
     "network_output": "upper_triangular_q_then_linear_g_then_b",
@@ -136,12 +138,14 @@
       "g_vz",
       "b"
     ],
+    "physical_cost": "max_speed_times_network_polynomial",
     "position_center": "conditioning_waypoint",
     "position_variables": [
       "horizon_position_minus_conditioning_waypoint_x",
       "horizon_position_minus_conditioning_waypoint_y",
       "horizon_position_minus_conditioning_waypoint_z"
     ],
+    "training_targets": "teacher_cost_and_gradients_divided_by_actual_max_speed",
     "velocity_variables": [
       "horizon_velocity_x",
       "horizon_velocity_y",
@@ -184,11 +188,17 @@
       64
     ]
   },
-  "exported_at": "2026-09-28T04:00:01.814440+00:00",
+  "exported_at": "2026-10-05T09:29:18.798237+00:00",
   "files": {
-    "depth2cost_current_encoder.onnx": "aa772ab5c60d3b2c38b288724526720cdfed65dc10bf7d9429e450c6d08e5e49",
-    "depth2cost_history_encoder.onnx": "d0be65f88a09d8c239cefa1d324c581238b15157d488e093aa49064bc773da99",
-    "depth2cost_mlp.onnx": "3f7419182e041b37cdb389e17ccf6e8f577c3e16f311ea5bc76baf2db13d8c08"
+    "depth2cost_current_encoder.onnx": "f58b361b235ca8bd27e03388c24590fee009dcb233abee3df73e0d8dd3771fc8",
+    "depth2cost_history_encoder.onnx": "a2155936453a3eeaf41ebeb1faf2567f650c5fca5ea74b3f3f639443f5c8b9a6",
+    "depth2cost_mlp.onnx": "21f9113e641847afa14e2187c204c17c05c45d2366b94a2dd6028d87d4a673eb"
+  },
+  "max_speed_input": {
+    "deployment_max_speed_parameter": "speed",
+    "deployment_speed_mtp_parameter": "depth_cost_speed_mtp",
+    "normalization": "clamp(max_speed / (6.0 * speed_mtp), 0, 1)",
+    "randomization_upper_bound_multiplier": 6.0
   },
   "temporal_window": {
     "cached_kv_frame_indices": [
@@ -231,6 +241,7 @@
     "horizon_waypoint_velocity_x",
     "horizon_waypoint_velocity_y",
     "horizon_waypoint_velocity_z",
-    "collision_rq"
+    "collision_rq",
+    "normalized_max_speed"
   ]
 }

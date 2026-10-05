@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <future>
@@ -32,7 +33,34 @@ bool DeployedModelUsesVelocityWaypoint() {
                            std::istreambuf_iterator<char>());
     return text.find("horizon_waypoint_velocity_x") != std::string::npos &&
            text.find("horizon_waypoint_velocity_y") != std::string::npos &&
-           text.find("horizon_waypoint_velocity_z") != std::string::npos;
+           text.find("horizon_waypoint_velocity_z") != std::string::npos &&
+           text.find("normalized_max_speed") != std::string::npos;
+}
+
+bool ModelManifestUsesTokenDim(const std::string &path,
+                               std::int64_t featureDim) {
+    std::ifstream manifest(path);
+    const std::string text((std::istreambuf_iterator<char>(manifest)),
+                           std::istreambuf_iterator<char>());
+    return text.find("\"feature_dim\": " + std::to_string(featureDim)) !=
+           std::string::npos;
+}
+
+std::int64_t OnnxOutputTokenDim(const std::string &path) {
+    if (!std::ifstream(path).good()) {
+        return -1;
+    }
+    try {
+        Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "token_dim_check");
+        Ort::SessionOptions options;
+        Ort::Session session(env, path.c_str(), options);
+        const auto shape = session.GetOutputTypeInfo(0)
+                               .GetTensorTypeAndShapeInfo()
+                               .GetShape();
+        return shape.empty() ? -1 : shape.back();
+    } catch (const Ort::Exception &) {
+        return -1;
+    }
 }
 
 double EvaluateCost(const std::vector<double> &coefficients,
@@ -86,18 +114,22 @@ double EvaluateFactorCost(const std::vector<double> &factors,
 } // namespace
 
 TEST(DepthCostInferenceTest, RunsEncoderAndCostQueryHead) {
+    const auto featureDim =
+        OnnxOutputTokenDim(ModelPath("depth2cost_encoder.onnx"));
     if (!DeployedModelUsesFactorizedCost() ||
         !DeployedModelUsesVelocityWaypoint() ||
-        !std::ifstream(ModelPath("depth2cost_encoder.onnx")).good()) {
+        featureDim <= 0 ||
+        !ModelManifestUsesTokenDim(
+            ModelPath("depth2cost_model.json"), featureDim)) {
         GTEST_SKIP() << "deployed ONNX model predates the shared 5-frame "
-                        "ViT or 7D waypoint interface";
+                        "ViT or 8D waypoint interface";
     }
     DepthCostInference inference;
     ASSERT_TRUE(inference.Initialize(
         ModelPath("depth2cost_encoder.onnx"),
         ModelPath("depth2cost_mlp.onnx"),
-        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
-        1));
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 2.0, 1.0,
+        static_cast<int>(featureDim), 1));
 
     cv::Mat depth(48, 64, CV_32FC1, cv::Scalar(10.0F));
     const Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
@@ -120,7 +152,8 @@ TEST(DepthCostInferenceTest, RunsEncoderAndCostQueryHead) {
         }
     }
     EXPECT_TRUE(inference.HasFullTemporalWindow());
-    constexpr std::size_t kExpectedSceneSize = 1U * 48U * 256U;
+    const std::size_t kExpectedSceneSize =
+        48U * static_cast<std::size_t>(featureDim);
     EXPECT_EQ(firstSceneKeys.size(), kExpectedSceneSize);
     EXPECT_EQ(firstSceneValues.size(), kExpectedSceneSize);
     ASSERT_EQ(sceneKeys.size(), kExpectedSceneSize);
@@ -232,12 +265,27 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     const auto path = [&](const char *name) {
         return std::string(testDir) + "/" + name;
     };
+    const auto featureDim =
+        OnnxOutputTokenDim(path("depth2cost_current_encoder.onnx"));
+    if (featureDim <= 0 ||
+        !ModelManifestUsesTokenDim(path("depth2cost_model.json"), featureDim)) {
+        GTEST_SKIP() << "split ONNX bundle lacks a consistent feature dimension";
+    }
+    DepthCostInference mismatchedInference;
+    EXPECT_FALSE(mismatchedInference.Initialize(
+        path("depth2cost_history_encoder.onnx"),
+        path("depth2cost_mlp.onnx"),
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 2.0, 1.0,
+        static_cast<int>(featureDim + 1), 1,
+        path("depth2cost_current_encoder.onnx")));
+
     DepthCostInference inference;
     ASSERT_TRUE(inference.Initialize(
         path("depth2cost_history_encoder.onnx"),
         path("depth2cost_mlp.onnx"),
-        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
-        1, path("depth2cost_current_encoder.onnx")));
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 2.0, 1.0,
+        static_cast<int>(featureDim), 1,
+        path("depth2cost_current_encoder.onnx")));
 
     cv::Mat firstDepth(48, 64, CV_32FC1, cv::Scalar(8.0F));
     cv::Mat secondDepth(48, 64, CV_32FC1, cv::Scalar(12.0F));
@@ -253,9 +301,8 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
         secondDepth, currentPose, secondKeys, secondValues, secondReference));
 
     constexpr std::size_t kTokensPerFrame = 48U;
-    constexpr std::size_t kFeatureDim = 256U;
-    constexpr std::size_t kCurrentElements =
-        kTokensPerFrame * kFeatureDim;
+    const std::size_t kCurrentElements =
+        kTokensPerFrame * static_cast<std::size_t>(featureDim);
     ASSERT_EQ(firstKeys.size(), kCurrentElements);
     ASSERT_EQ(firstValues.size(), kCurrentElements);
     ASSERT_EQ(secondKeys.size(), kCurrentElements);
@@ -266,17 +313,73 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
                             secondKeys.begin()));
 }
 
+TEST(DepthCostInferenceTest, NormalizesSpeedInputAndScalesReconstructedCost) {
+    const char *testDir = std::getenv("DEPTH2COST_CACHEABLE_TEST_DIR");
+    if (testDir == nullptr || *testDir == '\0') {
+        GTEST_SKIP() << "set DEPTH2COST_CACHEABLE_TEST_DIR to an 8D split ONNX bundle";
+    }
+    const auto path = [&](const std::string &name) {
+        return std::string(testDir) + "/" + name;
+    };
+    const auto featureDim = OnnxOutputTokenDim(path("depth2cost_current_encoder.onnx"));
+    ASSERT_GT(featureDim, 0);
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "max_speed_query_test");
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(1);
+    Ort::Session mlp(env, path("depth2cost_mlp.onnx").c_str(), options);
+    const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    std::vector<float> keys(48 * featureDim, 0.1F), values(48 * featureDim, 0.2F);
+    const std::array<int64_t, 3> kvShape = {1, 48, featureDim};
+    const std::array<int64_t, 2> waypointShape = {1, 8};
+    const std::vector<std::vector<double>> references = {{2.0, 0.5, -0.3, 1.0, 0.1, 0.2}};
+    for (const double maxSpeed : {0.0, 2.0, 24.0}) {
+        DepthCostInference inference;
+        ASSERT_TRUE(inference.Initialize(
+            path("depth2cost_history_encoder.onnx"), path("depth2cost_mlp.onnx"),
+            Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85,
+            2.0, maxSpeed, 0.6, static_cast<int>(featureDim), 1,
+            path("depth2cost_current_encoder.onnx")));
+        std::vector<double> coefficients;
+        ASSERT_TRUE(inference.QueryWithFeature(
+            keys, values, Eigen::Matrix4d::Identity(), references, coefficients, false));
+        ASSERT_EQ(coefficients.size(), 28U);
+
+        std::vector<float> waypoint = {2.0F, 0.5F, -0.3F, 1.0F, 0.1F, 0.2F, 0.6F,
+            static_cast<float>(std::clamp(maxSpeed / 12.0, 0.0, 1.0))};
+        auto keyTensor = Ort::Value::CreateTensor<float>(
+            memory, keys.data(), keys.size(), kvShape.data(), kvShape.size());
+        auto valueTensor = Ort::Value::CreateTensor<float>(
+            memory, values.data(), values.size(), kvShape.data(), kvShape.size());
+        auto waypointTensor = Ort::Value::CreateTensor<float>(
+            memory, waypoint.data(), waypoint.size(), waypointShape.data(), waypointShape.size());
+        Ort::Value inputs[] = {std::move(keyTensor), std::move(valueTensor), std::move(waypointTensor)};
+        const char *inputNames[] = {"scene_keys", "scene_values", "waypoint"};
+        const char *outputNames[] = {"cost_factors"};
+        auto output = mlp.Run(Ort::RunOptions{nullptr}, inputNames, inputs, 3, outputNames, 1);
+        const float *raw = output[0].GetTensorData<float>();
+        const std::vector<double> factors(raw, raw + 28);
+        const Eigen::Vector3d position(0.2, -0.1, 0.3), velocity(1.2, 0.2, -0.4);
+        const double expected = maxSpeed * EvaluateFactorCost(factors, position, velocity);
+        EXPECT_NEAR(EvaluateCost(coefficients, position, velocity), expected,
+                    1e-8 * std::max(1.0, std::abs(expected)));
+    }
+}
+
 TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
+    const auto featureDim =
+        OnnxOutputTokenDim(ModelPath("depth2cost_encoder.onnx"));
     if (!DeployedModelUsesFactorizedCost() ||
         !DeployedModelUsesVelocityWaypoint() ||
-        !std::ifstream(ModelPath("depth2cost_encoder.onnx")).good()) {
+        featureDim <= 0 ||
+        !ModelManifestUsesTokenDim(
+            ModelPath("depth2cost_model.json"), featureDim)) {
         GTEST_SKIP() << "deployed ONNX model lacks the temporal KV interface";
     }
     DepthCostInference inference;
     ASSERT_TRUE(inference.Initialize(
         ModelPath("depth2cost_encoder.onnx"), ModelPath("depth2cost_mlp.onnx"),
-        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 1.0,
-        1));
+        Eigen::Matrix4d::Identity(), 1.0, 0.75, 24.0, 0.85, 2.0, 2.0, 1.0,
+        static_cast<int>(featureDim), 1));
     EXPECT_FALSE(inference.HasFullTemporalWindow());
 
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "keyframe_sampling_test");
@@ -289,6 +392,8 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
         Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     std::vector<float> sceneKeys, sceneValues;
     Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
+    const std::size_t queryElements =
+        48U * static_cast<std::size_t>(featureDim);
 
     // Compare against a direct encoder call using four explicitly selected
     // keyframes followed by the current frame, independent of the production
@@ -320,7 +425,6 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
         const char *outputNames[] = {"scene_keys", "scene_values"};
         auto outputs = encoder.Run(Ort::RunOptions{nullptr}, inputNames,
                                    inputs, 2, outputNames, 2);
-        constexpr std::size_t queryElements = 48U * 256U;
         ASSERT_EQ(sceneKeys.size(), queryElements);
         ASSERT_EQ(sceneValues.size(), queryElements);
         for (std::size_t outputIndex = 0; outputIndex < 2; ++outputIndex) {
@@ -409,9 +513,10 @@ TEST(DepthCostInferenceTest, TransformsLocalCostPolynomialToWorldCoordinates) {
     Twb.block<3, 1>(0, 3) = Eigen::Vector3d(3.0, -2.0, 1.5);
     const Eigen::Vector3d worldPositionCenter(4.2, -0.5, 1.8);
 
+    constexpr double maxSpeed = 3.5;
     std::vector<double> worldCoefficients;
     ASSERT_TRUE(DepthCostInference::TransformCostFactorsToWorld(
-        localFactors, Twb, worldCoefficients));
+        localFactors, Twb, worldCoefficients, maxSpeed));
 
     const Eigen::Vector3d worldPosition(5.0, 1.0, 2.5);
     const Eigen::Vector3d worldVelocity(2.0, -0.4, 0.3);
@@ -423,7 +528,7 @@ TEST(DepthCostInferenceTest, TransformsLocalCostPolynomialToWorldCoordinates) {
     const Eigen::Vector3d localVelocity =
         horizonRotation.transpose() * worldVelocity;
 
-    EXPECT_NEAR(EvaluateFactorCost(localFactors, localPosition, localVelocity),
+    EXPECT_NEAR(maxSpeed * EvaluateFactorCost(localFactors, localPosition, localVelocity),
                 EvaluateCost(worldCoefficients,
                              worldPosition - worldPositionCenter,
                              worldVelocity),

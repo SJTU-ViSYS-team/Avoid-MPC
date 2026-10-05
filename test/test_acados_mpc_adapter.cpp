@@ -1,8 +1,11 @@
 #include "AcadosMpc.h"
+#include "AvoidMpcAcados.h"
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <dlfcn.h>
+#include <stdexcept>
 #include <vector>
 
 #ifndef AVOID_MPC_ACADOS_TEST_LIBRARY
@@ -10,13 +13,36 @@
 #endif
 
 namespace {
-constexpr int kN = 30;
 constexpr int kNx = 9;
 constexpr int kCoeffDim = 28;
+
+int SolverHorizon() {
+    void *library = dlopen(AVOID_MPC_ACADOS_TEST_LIBRARY, RTLD_NOW | RTLD_LOCAL);
+    if (library == nullptr) {
+        throw std::runtime_error("could not load test solver");
+    }
+    auto create = reinterpret_cast<AvoidMpcAcadosHandle *(*)()>(
+        dlsym(library, "avoid_mpc_acados_create"));
+    auto horizon = reinterpret_cast<int (*)(const AvoidMpcAcadosHandle *)>(
+        dlsym(library, "avoid_mpc_acados_horizon"));
+    auto destroy = reinterpret_cast<void (*)(AvoidMpcAcadosHandle *)>(
+        dlsym(library, "avoid_mpc_acados_destroy"));
+    if (create == nullptr || horizon == nullptr || destroy == nullptr) {
+        dlclose(library);
+        throw std::runtime_error("missing test solver ABI");
+    }
+    auto *handle = create();
+    const int result = horizon(handle);
+    destroy(handle);
+    dlclose(library);
+    return result;
+}
 }
 
 TEST(AcadosMpcAdapter, SolvesThroughGeneratedSharedLibrary) {
-    AcadosMpc mpc(1.0, 0.033, AVOID_MPC_ACADOS_TEST_LIBRARY);
+    const int kN = SolverHorizon();
+    ASSERT_GT(kN, 0);
+    AcadosMpc mpc((kN + 0.5) * 0.033, 0.033, AVOID_MPC_ACADOS_TEST_LIBRARY);
     std::vector<double> weights(22, 1.0);
     weights.back() = 0.0;
     mpc.SetupWeights(weights);
@@ -41,4 +67,32 @@ TEST(AcadosMpcAdapter, SolvesThroughGeneratedSharedLibrary) {
     for (const auto &stage : trajectory) {
         EXPECT_EQ(stage.size(), 12U);
     }
+}
+
+TEST(AcadosMpcAdapter, RecoversFromSmallBackwardVelocityAtHover) {
+    const int n = SolverHorizon();
+    ASSERT_GT(n, 0);
+    AcadosMpc mpc((n + 0.5) * 0.033, 0.033, AVOID_MPC_ACADOS_TEST_LIBRARY);
+    std::vector<double> weights(22, 1.0);
+    weights.back() = 0.0;
+    mpc.SetupWeights(weights);
+    mpc.SetupTau({6.0, 6.0, 12.0});
+    mpc.SetDroneAccelLimits(5.0, 15.0, 5.0);
+    std::vector<double> parameters(kNx + n * (kNx + kCoeffDim) + kNx, 0.0);
+    parameters[3] = -0.02;
+    parameters[6] = -0.1;
+    std::vector<double> control;
+    std::vector<std::vector<double>> trajectory;
+    const double objective = mpc.Solve(parameters, control, trajectory);
+    ASSERT_TRUE(std::isfinite(objective));
+    ASSERT_EQ(control.size(), 3U);
+    EXPECT_GE(control[0], -5.0 - 1.0e-6);
+    EXPECT_LE(control[0], 5.0 + 1.0e-6);
+    EXPECT_GE(control[2], 5.0 - 1.0e-6);
+    EXPECT_LE(control[2], 15.0 + 1.0e-6);
+    ASSERT_EQ(trajectory.size(), static_cast<std::size_t>(n));
+    EXPECT_NEAR(trajectory[0][3], -0.02, 1.0e-6);
+    EXPECT_NEAR(trajectory[0][6], -0.1, 1.0e-6);
+    ASSERT_GT(trajectory.size(), 1U);
+    EXPECT_LT(trajectory[1][0], 0.0);
 }

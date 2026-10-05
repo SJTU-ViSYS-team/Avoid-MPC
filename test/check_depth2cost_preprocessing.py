@@ -30,6 +30,11 @@ def main():
     args = parser.parse_args()
 
     manifest = json.loads((args.models / "depth2cost_model.json").read_text())
+    feature_dim = manifest["cacheable_frame_encoder"].get("feature_dim")
+    if not isinstance(feature_dim, int) or feature_dim <= 0:
+        raise AssertionError(
+            f"invalid deployed token feature dimension: {feature_dim}"
+        )
     expected_files = {
         "depth2cost_history_encoder.onnx",
         "depth2cost_current_encoder.onnx",
@@ -64,7 +69,7 @@ def main():
     )
 
     checkpoint = Path(manifest["checkpoint"])
-    model = DepthWaypointCostNet().eval()
+    model = DepthWaypointCostNet(feature_dim=feature_dim).eval()
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     state_dict = saved.get("state_dict", saved)
     state_dict = {
@@ -89,7 +94,7 @@ def main():
     edge_values = [0, -1, np.nan, np.inf, -np.inf, 0.1, 0.3, 100]
     invalid_history[0, 0, 0, 0, :8] = edge_values
     invalid_current[0, 0, 0, 0, :8] = edge_values
-    waypoint = np.array([[3.0, 0.2, 0.1, 2.0, 0.1, 0.0, 0.6]], dtype=np.float32)
+    waypoint = np.array([[3.0, 0.2, 0.1, 2.0, 0.1, 0.0, 0.6, 2.0 / 12.0]], dtype=np.float32)
 
     results = {}
     cases = {

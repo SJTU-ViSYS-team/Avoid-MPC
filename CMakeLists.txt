@@ -144,6 +144,14 @@ if(BUILD_TESTING)
     "${PROJECT_SOURCE_DIR}/so/acados_mpc_collision_cost_v1/libavoid_mpc_acados.so"
   )
   if(EXISTS "${ACADOS_MPC_TEST_LIBRARY}")
+    add_executable(test_mpc_acados_c_api test/test_mpc_acados_c_api.cpp)
+    target_include_directories(test_mpc_acados_c_api PRIVATE include)
+    target_link_libraries(test_mpc_acados_c_api "${ACADOS_MPC_TEST_LIBRARY}")
+    ament_add_test(test_mpc_acados_c_api
+      COMMAND "$<TARGET_FILE:test_mpc_acados_c_api>"
+      GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+      TIMEOUT 30
+    )
     ament_add_gtest(test_acados_mpc_adapter
       test/test_acados_mpc_adapter.cpp
       src/AcadosMpc.cpp

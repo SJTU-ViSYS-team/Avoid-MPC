@@ -123,6 +123,8 @@ def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
     ocp.cost.cost_type = "EXTERNAL"
     ocp.cost.cost_type_e = "EXTERNAL"
     ocp.constraints.x0 = np.zeros(STATE_DIM)
+    # Leave predicted positions unbounded. Small backward velocities and
+    # acceleration lag can make an x >= 0 constraint infeasible in one step.
     ocp.constraints.idxbu = np.arange(CONTROL_DIM)
     ocp.constraints.lbu = np.array([-10.0, -10.0, 1.0])
     ocp.constraints.ubu = np.array([10.0, 10.0, 20.0])
@@ -140,7 +142,9 @@ def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
     ocp.solver_options.qp_solver_cond_N = min(5, horizon)
     ocp.solver_options.hessian_approx = "EXACT"
     ocp.solver_options.regularize_method = "CONVEXIFY"
-    ocp.solver_options.globalization = "MERIT_BACKTRACKING"
+    # Dynamics are linear and the frozen learned cost is quadratic. Take the
+    # full QP step for this quadratic problem with linear constraints.
+    ocp.solver_options.globalization = "FIXED_STEP"
     ocp.solver_options.nlp_solver_max_iter = max_iter
     ocp.solver_options.nlp_solver_tol_stat = 1.0e-6
     ocp.solver_options.nlp_solver_tol_eq = 1.0e-6
@@ -233,6 +237,7 @@ def write_description(
             "gains are preserved for legacy ABI compatibility but are unused",
             "collision weight is constant over the horizon, matching legacy code",
             "each stage evaluates state costs at the RK4-predicted next state",
+            "predicted positions are unbounded; initial state and control bounds remain enforced",
         ],
     }
     with (output_dir / "description.yaml").open("w", encoding="utf-8") as stream:
@@ -242,7 +247,7 @@ def write_description(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--yaml", type=Path, default=ROOT / "config" / "mpc_parameters.yaml"
+        "--yaml", type=Path, default=ROOT / "config" / "mpc_parameters_latest.yaml"
     )
     parser.add_argument(
         "--export-dir",

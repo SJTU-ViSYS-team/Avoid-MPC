@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <limits>
@@ -253,6 +254,12 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
         static_cast<int>(mImpl->controlGuess.size()), &objective, &elapsedMs);
     (void)elapsedMs;
     if (status != 0 || !std::isfinite(objective)) {
+        std::fprintf(stderr,
+                     "[AcadosMpc] Solve failed: status=%d (%s), "
+                     "objective=%.17g, elapsed_ms=%.3f, "
+                     "initial_x=%.6f, initial_vx=%.6f, initial_ax=%.6f\n",
+                     status, mImpl->statusString(status), objective, elapsedMs,
+                     vecRefStates[0], vecRefStates[3], vecRefStates[6]);
         u.clear();
         x0Array.clear();
         return std::numeric_limits<double>::quiet_NaN();

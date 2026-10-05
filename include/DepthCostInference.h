@@ -15,7 +15,8 @@ public:
                     const Eigen::Matrix4d &Tbc, double fovXHalfTan,
                     double fovYHalfTan, double fovMaxDepth,
                     double keyframeOverlapThreshold, double speedMtp,
-                    double collisionRq, int intraOpThreads = 4,
+                    double maxSpeed, double collisionRq, int featureDim,
+                    int intraOpThreads = 4,
                     const std::string &currentEncoderPath = std::string());
     bool IsReady() const;
 
@@ -23,7 +24,7 @@ public:
     static bool TransformCostFactorsToWorld(
         const std::vector<double> &localFactors,
         const Eigen::Matrix4d &Twb,
-        std::vector<double> &worldCoefficients);
+        std::vector<double> &worldCoefficients, double maxSpeed = 1.0);
 
     bool ExtractTemporalFeatures(
         const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,

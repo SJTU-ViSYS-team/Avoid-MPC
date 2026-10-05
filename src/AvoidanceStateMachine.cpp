@@ -155,7 +155,9 @@ void AvoidanceStateMachine::SetupMPC() {
             con.depthCostFovMaxDepth,
             con.depthCostKeyframeOverlapThreshold,
             con.depthCostSpeedMtp,
-            con.collisionRq, con.depthCostIntraOpThreads,
+            con.speed,
+            con.collisionRq, con.depthCostFeatureDim,
+            con.depthCostIntraOpThreads,
             con.depthCostCurrentEncoderPath)) {
         RCLCPP_FATAL(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Failed to initialize depth2cost ONNX models.");
@@ -589,7 +591,7 @@ void AvoidanceStateMachine::Step() {
             if (!std::isfinite(solveObjective)) {
                 isSafety = false;
                 RCLCPP_WARN(mNodeHandle->get_logger(),
-                            "\033[95m[MPC]\033[0m Non-finite collision-cost MPC objective.");
+                            "\033[95m[MPC]\033[0m MPC solve failed; see AcadosMpc status diagnostic.");
                 break;
             }
             // The controller and visualization consume world-frame values;

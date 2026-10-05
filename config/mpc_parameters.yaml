@@ -93,5 +93,6 @@ avoid_mpc:
     # of the current frame's FOV volume. Must stay below 0.90.
     depth_cost_keyframe_overlap_threshold: 0.9
     depth_cost_speed_mtp: 2.0
+    depth_cost_feature_dim: 256
     # Four threads minimized encoder/query latency on the deployment CPU.
     depth_cost_intra_op_threads: 4
