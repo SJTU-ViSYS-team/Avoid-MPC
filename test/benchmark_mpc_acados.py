@@ -26,9 +26,10 @@ GRAVITY = 9.81
 
 
 class AcadosCAbi:
-    def __init__(self, library: Path):
+    def __init__(self, library: Path, n: int, dt: float):
         self.lib = ctypes.CDLL(str(library.resolve()))
-        self.lib.avoid_mpc_acados_create.restype = ctypes.c_void_p
+        self.lib.avoid_mpc_acados_create_configured.argtypes = [ctypes.c_int, ctypes.c_double]
+        self.lib.avoid_mpc_acados_create_configured.restype = ctypes.c_void_p
         self.lib.avoid_mpc_acados_destroy.argtypes = [ctypes.c_void_p]
         self.lib.avoid_mpc_acados_horizon.argtypes = [ctypes.c_void_p]
         self.lib.avoid_mpc_acados_horizon.restype = ctypes.c_int
@@ -58,7 +59,7 @@ class AcadosCAbi:
         self.lib.avoid_mpc_acados_solve.restype = ctypes.c_int
         self.lib.avoid_mpc_acados_last_sqp_iterations.argtypes = [ctypes.c_void_p]
         self.lib.avoid_mpc_acados_last_sqp_iterations.restype = ctypes.c_int
-        self.handle = self.lib.avoid_mpc_acados_create()
+        self.handle = self.lib.avoid_mpc_acados_create_configured(n, dt)
         if not self.handle:
             raise RuntimeError("avoid_mpc_acados_create failed")
         self.n = self.lib.avoid_mpc_acados_horizon(self.handle)
@@ -208,12 +209,13 @@ def run_benchmark(args):
     weights = np.asarray(weights, dtype=np.float64)
     tau = np.asarray(tau, dtype=np.float64)
     gain = np.asarray(gain, dtype=np.float64)
-    n = int(horizon_time / dt)
-    acados = AcadosCAbi(args.library)
+    n = round(horizon_time / dt)
+    acados = AcadosCAbi(args.library, n, dt)
     if acados.n != n:
         raise RuntimeError(f"horizon mismatch: library={acados.n}, yaml={n}")
 
-    old = high_lvl_mpc(horizon_time, dt, str(args.legacy_library), use_drag)
+    old = high_lvl_mpc(horizon_time, dt, str(args.legacy_library), use_drag,
+                       horizon_steps=n)
     # Match the deployed C++ path: evaluate the pre-generated CasADi problem
     # from its shared object instead of the in-memory Python expression graph.
     old.solver = ca.nlpsol(

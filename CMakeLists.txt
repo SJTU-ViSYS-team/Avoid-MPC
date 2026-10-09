@@ -15,6 +15,7 @@ find_package(rclcpp REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(trajectory_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(quadrotor_msgs REQUIRED)
@@ -32,6 +33,7 @@ add_executable(mpc_obstacle_avoidance_node
   src/mpc_obstacle_avoidance_node.cpp
   src/AcadosMpc.cpp
   src/DepthCostInference.cpp
+  src/KeyframeManager.cpp
   src/DepthFov.cpp
   src/AvoidanceStateMachine.cpp
   src/ParameterManager.cpp
@@ -46,6 +48,7 @@ ament_target_dependencies(mpc_obstacle_avoidance_node
   cv_bridge
   sensor_msgs
   nav_msgs
+  trajectory_msgs
   geometry_msgs
   diagnostic_msgs
   quadrotor_msgs
@@ -80,6 +83,17 @@ install(DIRECTORY config launch so models
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_mpc_blockage_recovery test/test_mpc_blockage_recovery.cpp)
+  ament_add_gtest(test_timed_trajectory test/test_timed_trajectory.cpp)
+  ament_target_dependencies(test_timed_trajectory rclcpp trajectory_msgs)
+  ament_add_gtest(test_parameter_manager
+    test/test_parameter_manager.cpp
+    src/ParameterManager.cpp
+  )
+  ament_target_dependencies(test_parameter_manager rclcpp)
+  target_compile_definitions(test_parameter_manager PRIVATE
+    AVOID_MPC_TEST_CONFIG="${PROJECT_SOURCE_DIR}/config/mpc_parameters.yaml"
+  )
   ament_add_test(test_isaac_arena_bridge
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/test/test_isaac_arena_bridge.py"
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
@@ -124,6 +138,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_depth_cost_inference
     test/test_depth_cost_inference.cpp
     src/DepthCostInference.cpp
+    src/KeyframeManager.cpp
     src/DepthFov.cpp
     src/HorizonFrame.cpp
   )
@@ -138,6 +153,16 @@ if(BUILD_TESTING)
   )
   target_compile_definitions(test_depth_cost_inference PRIVATE
     AVOID_MPC_MODEL_DIR="${PROJECT_SOURCE_DIR}/models"
+  )
+
+  ament_add_gtest(test_keyframe_manager
+    test/test_keyframe_manager.cpp
+    src/KeyframeManager.cpp
+    src/DepthFov.cpp
+  )
+  target_include_directories(test_keyframe_manager PRIVATE
+    include
+    ${EIGEN3_INCLUDE_DIR}
   )
 
   set(ACADOS_MPC_TEST_LIBRARY

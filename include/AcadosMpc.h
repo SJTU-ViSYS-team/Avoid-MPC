@@ -7,7 +7,7 @@
 
 class AcadosMpc {
 public:
-    AcadosMpc(double horizonTime, double dt, const std::string &libraryPath);
+    AcadosMpc(int horizonSteps, double dt, const std::string &libraryPath);
     ~AcadosMpc();
 
     AcadosMpc(const AcadosMpc &) = delete;
@@ -26,6 +26,10 @@ public:
                  std::vector<double> &u,
                  std::vector<std::vector<double>> &x0Array,
                  bool faster = false);
+
+    // ||p_N - p_0|| from the last solve, including the true terminal state.
+    // NaN before the first successful solve or after a failed solve.
+    double GetPredictedPositionDelta() const;
 
 private:
     struct Impl;

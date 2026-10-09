@@ -1,4 +1,6 @@
 #include "ParameterManager.h"
+#include <cmath>
+#include <stdexcept>
 
 namespace {
 template <typename T>
@@ -41,7 +43,11 @@ void ParameterManager::SetupPerceptionParam(
 void ParameterManager::SetupConParam(
     const rclcpp::Node::SharedPtr &nodeHandle) {
     ReadParam(nodeHandle, "mpc_dt", con.dt, 0.0);
-    ReadParam(nodeHandle, "mpc_T", con.T, 0.0);
+    ReadParam(nodeHandle, "mpc_N", con.N, 0);
+    if (con.N <= 0 || !std::isfinite(con.dt) || con.dt <= 0.0 ||
+        !std::isfinite(con.N * con.dt)) {
+        throw std::invalid_argument("mpc_N must be a positive integer and mpc_dt must be finite and positive");
+    }
     ReadParam(nodeHandle, "con_dt", con.conDt, 0.0);
     ReadParam(nodeHandle, "mpc_max_iter", con.maxIter, 0);
     const std::vector<std::string> weightsName = {
@@ -56,6 +62,13 @@ void ParameterManager::SetupConParam(
         double weight = 0.0;
         ReadParam(nodeHandle, name, weight, 0.0);
         con.weights.push_back(weight);
+    }
+    ReadParam(nodeHandle, "mpc_blocked_delta_p_threshold",
+              con.blockedDeltaPThreshold, 0.1);
+    if (!std::isfinite(con.blockedDeltaPThreshold) ||
+        con.blockedDeltaPThreshold <= 0.0) {
+        throw std::invalid_argument(
+            "mpc_blocked_delta_p_threshold must be finite and positive");
     }
     const std::vector<std::string> tausName = {"tau_a_x", "tau_a_y",
                                                "tau_a_z"};

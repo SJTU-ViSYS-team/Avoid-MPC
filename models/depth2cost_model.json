@@ -21,8 +21,8 @@
     ],
     "current_kv_shape": [
       "batch",
-      "tokens_per_frame",
-      192
+      "current_tokens_per_frame",
+      96
     ],
     "current_output_names": [
       "scene_keys",
@@ -35,7 +35,7 @@
       48,
       64
     ],
-    "feature_dim": 192,
+    "feature_dim": 96,
     "frame_context": [
       "body_rotation_column_2_x",
       "body_rotation_column_2_y",
@@ -59,7 +59,7 @@
       "batch",
       "transformer_layers",
       "4*tokens_per_frame",
-      192
+      96
     ],
     "history_output_names": [
       "history_keys",
@@ -75,13 +75,13 @@
     "interface": "split_history_cache_current_query_vit_encoder",
     "query_scene_kv_shape": [
       "batch",
-      "tokens_per_frame",
-      192
+      "current_tokens_per_frame",
+      96
     ],
     "reference_depth_encoded": false,
     "used_by": "cost_query"
   },
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run13/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run7/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -188,11 +188,11 @@
       64
     ]
   },
-  "exported_at": "2026-10-05T09:29:18.798237+00:00",
+  "exported_at": "2026-10-09T11:31:49.332711+00:00",
   "files": {
-    "depth2cost_current_encoder.onnx": "f58b361b235ca8bd27e03388c24590fee009dcb233abee3df73e0d8dd3771fc8",
-    "depth2cost_history_encoder.onnx": "a2155936453a3eeaf41ebeb1faf2567f650c5fca5ea74b3f3f639443f5c8b9a6",
-    "depth2cost_mlp.onnx": "21f9113e641847afa14e2187c204c17c05c45d2366b94a2dd6028d87d4a673eb"
+    "depth2cost_current_encoder.onnx": "f59465ffe93c9a966dad9a40aed56ef37d853b01982e58af7ed94ec1f530772d",
+    "depth2cost_history_encoder.onnx": "334cd6400cef530e80dc3490f05e5d482c10ac2c19d7217dcc6aeee27d593cf4",
+    "depth2cost_mlp.onnx": "f1b6637b0868eccce8eab129d3920f7d793ed1d7fb8e21338a9ac53d118560a5"
   },
   "max_speed_input": {
     "deployment_max_speed_parameter": "speed",
@@ -208,6 +208,11 @@
       3
     ],
     "current_frame_index": 5,
+    "current_patch_grid": [
+      6,
+      8
+    ],
+    "current_tokens_per_frame": 48,
     "deployment_overlap_threshold": 0.85,
     "deployment_sampling": "latest_keyframe_fov_overlap",
     "deployment_sequence": [

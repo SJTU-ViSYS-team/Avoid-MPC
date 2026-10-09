@@ -24,7 +24,7 @@ STATE_DIM = 9
 CONTROL_DIM = 3
 COST_COEFF_DIM = 28
 WEIGHTS_DIM = 22
-STAGE_PARAMETER_DIM = 72
+STAGE_PARAMETER_DIM = 73
 GRAVITY = 9.81
 
 Q_UPPER_TRIANGLE = tuple(
@@ -40,7 +40,7 @@ def read_mpc_config(path: Path) -> dict:
     return config
 
 
-def rk4_discrete_dynamics(x, u, tau, dt: float, use_drag: bool):
+def rk4_discrete_dynamics(x, u, tau, dt, use_drag: bool):
     def ode(state):
         velocity = state[3:6]
         acceleration = state[6:9]
@@ -72,9 +72,13 @@ def collision_cost(position, velocity, coeff):
 
 
 def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
-    horizon_time = float(config["mpc_T"])
+    horizon = config["mpc_N"]
     dt = float(config["mpc_dt"])
-    horizon = int(horizon_time / dt)
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon <= 0:
+        raise ValueError("mpc_N must be a positive integer")
+    if not np.isfinite(dt) or dt <= 0.0 or not np.isfinite(horizon * dt):
+        raise ValueError("mpc_dt must be finite and positive")
+    horizon_time = horizon * dt
     use_drag = int(config["use_drag_coefficient"]) == 1
 
     x = ca.SX.sym("x", STATE_DIM)
@@ -87,8 +91,9 @@ def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
     tau = p[46:49]
     weights = p[49:71]
     terminal_stage = p[71]
+    runtime_dt = p[72]
 
-    x_next = rk4_discrete_dynamics(x, u, tau, dt, use_drag)
+    x_next = rk4_discrete_dynamics(x, u, tau, runtime_dt, use_drag)
     delta_ref = x_next - ref
     delta_target = x_next - target
     goal_cost = ca.dot(weights[0:9], delta_target * delta_target)
@@ -131,6 +136,7 @@ def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
     parameter_values = np.zeros(STAGE_PARAMETER_DIM)
     parameter_values[46:49] = np.array([6.0, 6.0, 12.0])
     parameter_values[49:71] = 1.0
+    parameter_values[72] = dt
     ocp.parameter_values = parameter_values
 
     ocp.solver_options.N_horizon = horizon
@@ -169,7 +175,7 @@ def copy_runtime_libraries(acados_root: Path, output_dir: Path) -> None:
     shutil.copy2(blasfeo, output_dir / "libblasfeo.so.0")
 
 
-def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path) -> Path:
+def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path, default_dt: float) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     solver_library_name = f"libacados_ocp_solver_{MODEL_NAME}.so"
     shutil.copy2(export_dir / solver_library_name, output_dir / solver_library_name)
@@ -182,6 +188,7 @@ def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path) -> Path:
         "-O3",
         "-fPIC",
         "-shared",
+        f"-DAVOID_MPC_ACADOS_DEFAULT_DT={default_dt:.17g}",
         str(ROOT / "src" / "AvoidMpcAcadosC.cpp"),
         "-I",
         str(ROOT / "include"),
@@ -208,7 +215,7 @@ def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path) -> Path:
 def write_description(
     output_dir: Path, config: dict, acados_root: Path, max_iter: int
 ) -> None:
-    horizon = int(float(config["mpc_T"]) / float(config["mpc_dt"]))
+    horizon = int(config["mpc_N"])
     commit = subprocess.run(
         ["git", "-C", str(acados_root), "rev-parse", "--short", "HEAD"],
         check=True,
@@ -222,9 +229,10 @@ def write_description(
         "control_dim": CONTROL_DIM,
         "cost_coeff_dim": COST_COEFF_DIM,
         "weights_dim": WEIGHTS_DIM,
-        "T": float(config["mpc_T"]),
+        "T": horizon * float(config["mpc_dt"]),
         "dt": float(config["mpc_dt"]),
         "N": horizon,
+        "runtime_configuration": ["mpc_N", "mpc_dt"],
         "nlp_max_iter": max_iter,
         "build_target": "x86-64 Haswell (AVX2/FMA)",
         "c_header": "include/AvoidMpcAcados.h",
@@ -237,6 +245,7 @@ def write_description(
             "gains are preserved for legacy ABI compatibility but are unused",
             "collision weight is constant over the horizon, matching legacy code",
             "each stage evaluates state costs at the RK4-predicted next state",
+            "N and dt are runtime arguments; stage parameter 72 carries dt into dynamics and predicted-state cost",
             "predicted positions are unbounded; initial state and control bounds remain enforced",
         ],
     }
@@ -259,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=ROOT / "so" / "acados_mpc_collision_cost_v1",
     )
-    parser.add_argument("--max-iter", type=int, default=20)
+    parser.add_argument("--max-iter", type=int, default=10)
     parser.add_argument(
         "--acados-root",
         type=Path,
@@ -286,13 +295,10 @@ def main() -> None:
     args.output_dir = args.output_dir.resolve()
     args.export_dir.mkdir(parents=True, exist_ok=True)
     ocp = make_ocp(config, args.export_dir, args.max_iter)
-    AcadosOcpSolver(
-        ocp,
-        generate=True,
-        build=True,
-        verbose=True,
-    )
-    library = build_c_abi(args.export_dir, args.output_dir, args.acados_root)
+    AcadosOcpSolver.generate(ocp)
+    AcadosOcpSolver.build(str(args.export_dir), verbose=True)
+    library = build_c_abi(args.export_dir, args.output_dir, args.acados_root,
+                          float(config["mpc_dt"]))
     write_description(args.output_dir, config, args.acados_root, args.max_iter)
     shutil.copy2(ROOT / "include" / "AvoidMpcAcados.h", args.output_dir)
     print(f"Generated C++ ABI library: {library}")

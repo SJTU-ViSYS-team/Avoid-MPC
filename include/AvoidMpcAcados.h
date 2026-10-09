@@ -20,6 +20,11 @@ enum {
 };
 
 AvoidMpcAcadosHandle *avoid_mpc_acados_create(void);
+/* Runtime shooting intervals and RK4 timestep; both must be positive.
+ * The no-argument constructor uses the bundle's generated defaults.
+ */
+AvoidMpcAcadosHandle *avoid_mpc_acados_create_configured(int horizon_steps,
+                                                       double dt);
 void avoid_mpc_acados_destroy(AvoidMpcAcadosHandle *handle);
 
 int avoid_mpc_acados_horizon(const AvoidMpcAcadosHandle *handle);

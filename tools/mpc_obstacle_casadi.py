@@ -30,11 +30,12 @@ LINEAR_COEFF_DIM = len(LINEAR_COEFF_NAMES)
 class high_lvl_mpc:
     """High-level quadrotor MPC minimizing a learned collision cost."""
 
-    def __init__(self, T, dt, so_path="./nmpc.so", use_drag_coefficient=False):
+    def __init__(self, T, dt, so_path="./nmpc.so", use_drag_coefficient=False,
+                 horizon_steps=None):
         self.so_path = so_path
         self._T = T
         self._dt = dt
-        self._N = int(self._T / self._dt)
+        self._N = int(self._T / self._dt) if horizon_steps is None else horizon_steps
         self._gz = 9.81
         # Keep the obstacle penalty strongest at the first predicted step and
         # decay it smoothly over the prediction horizon.  With this normalized
@@ -321,7 +322,7 @@ def read_params_from_yaml(yaml_path):
         weights,
         tau,
         gain,
-        files["mpc_T"],
+        files["mpc_N"] * files["mpc_dt"],
         files["mpc_dt"],
         use_drag_coefficient,
         files["mpc_max_iter"],
@@ -358,5 +359,6 @@ if __name__ == "__main__":
     ) = read_params_from_yaml(args.yaml)
 
     if not args.no_generate_so:
-        mpc = high_lvl_mpc(mpc_T, mpc_dt, args.so, use_drag_coefficient)
+        mpc = high_lvl_mpc(mpc_T, mpc_dt, args.so, use_drag_coefficient,
+                           horizon_steps=round(mpc_T / mpc_dt))
         mpc.GenerateC()

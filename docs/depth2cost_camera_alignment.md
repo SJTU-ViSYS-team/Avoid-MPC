@@ -33,26 +33,32 @@ depth2cost_history_encoder.onnx
   raw_depth:     [batch,4,1,48,64]
   frame_context: [batch,4,7]
   history_keys/history_values:
-                 [batch,transformer_layers,192,256]
+                 [batch,transformer_layers,192,96]
 
 depth2cost_current_encoder.onnx
   raw_depth:     [batch,1,1,48,64]
   frame_context: [batch,1,7]
   history_keys/history_values: 同上
-  scene_keys/scene_values: [batch,48,256]
+  scene_keys/scene_values: [batch,48,96]
 
 depth2cost_mlp.onnx
-  scene_keys/scene_values: [batch,48,256]
+  scene_keys/scene_values: [batch,48,96]
   waypoint:                [batch,8]
   cost_factors:            [batch,28]
 ```
 
 部署端的 token 特征维度由模型包决定。MPC 参数 `depth_cost_feature_dim`
 必须与导出清单中的 `cacheable_frame_encoder.feature_dim` 一致；模型加载时会
-核对 ONNX 张量末维。当前 latest 包使用 run5，因此该参数为 256；新训练默认
-仍为 96。
+核对 ONNX 张量末维。latest 配置使用 96 维；当前帧和历史帧均使用原始
+6×8 patch 网格，每帧 48 个 token。原始相机输入为 64×48。
+旧 80-token 权重加载时丢弃边界位置参数，需要重新导出为 48-token 模型包。
+移除边界改变当前帧内部注意力，转换权重应重新验证或微调。
 
 历史图只在新关键帧插入时运行；当前帧图每次处理深度时运行。最新关键帧的位姿是相对位置基准，但它的深度不进入 encoder。查询直接以原 MPC 参考路径为条件，不生成或应用航点偏移。
+
+启动或重置后，历史队列从空开始，逐帧收集 10 帧，未满时无视重叠阈值且每次只插入当前这一帧。前 9 帧不运行 encoder、不进行 MPC 查询或发布 command；第 10 帧填满队列并成功完成编码后才开始控制。队列满后，当前帧与队列中全部关键帧逐一比较视场体积重叠率，只有所有重叠率都严格低于 `depth_cost_keyframe_overlap_threshold` 才插入新关键帧。任一重叠率大于或等于阈值时不插入，当前帧仍正常编码并用于查询。插入日志中的 `max_overlap` 记录本次比较的最大重叠率。
+
+关键帧管理独立于 ONNX 推理，位于 `include/KeyframeManager.h` 和 `src/KeyframeManager.cpp`。管理器使用 `std::deque`，从队尾插入新帧并从队首淘汰最旧帧，通过 `FrameAtAge` 读取历史帧（age 0 为最新帧）。`DepthCostInference` 在 encoder 互斥锁内调用管理器，并按 age 9、6、4、2 打包历史输入。
 
 航点输入为 `[水平系位置 xyz, 水平系速度 xyz, r_q, normalized_max_speed]`。
 第八维为 `clamp(speed / (6.0 * depth_cost_speed_mtp), 0, 1)`，配置中的

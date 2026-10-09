@@ -1,5 +1,6 @@
 #include "AvoidanceStateMachine.h"
 #include "ParameterManager.h"
+#include "TimedTrajectory.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -58,6 +59,10 @@ void AvoidanceStateMachine::InitCircleState() {
     mStateGlobalGoal = {0., 0., mHeight, 0., 0., 0., 0., 0., 0.};
 }
 void AvoidanceStateMachine::GetInitPath() {
+    if (mStrTask == "bspline") {
+        SampleTrajectory(mNodeHandle->now().seconds() + mParamDecay);
+        return;
+    }
     GetCurStateQuad(mNodeHandle->now().seconds() + mParamDecay);
     Eigen::Vector3d pos;
     std::vector<double> stateGlobalGoal;
@@ -98,13 +103,14 @@ void AvoidanceStateMachine::SetupMPC() {
     const auto &con = Param::GetConParam();
     mMpcDt = con.dt;
     mConDt = con.conDt;
-    mMpcT = con.T;
+    mMpcT = con.N * con.dt;
     mStrTask = Param::GetTaskParam().task;
     mParamDecay = Param::GetConParam().decay;
-    mMpcN = mMpcT / mMpcDt;
+    mMpcN = con.N;
     mHighLvlMpc =
-        std::make_unique<AcadosMpc>(mMpcT, mMpcDt, con.soPath);
-    mHighLvlMpc->SetupWeights(con.weights);
+        std::make_unique<AcadosMpc>(mMpcN, mMpcDt, con.soPath);
+    mBlockageRecovery.Configure(con.weights, con.blockedDeltaPThreshold);
+    mHighLvlMpc->SetupWeights(mBlockageRecovery.Weights());
     mHighLvlMpc->SetupTau(con.taus);
     mHighLvlMpc->SetupGains(con.gains);
     mHighLvlMpc->SetDroneAccelLimits(
@@ -113,6 +119,9 @@ void AvoidanceStateMachine::SetupMPC() {
     RCLCPP_INFO(mNodeHandle->get_logger(),
                 "\033[95m[MPC]\033[0m Loaded acados solver at %s.",
                 con.soPath.c_str());
+    RCLCPP_INFO(mNodeHandle->get_logger(),
+                "[MPC] Prediction N=%d dt=%.6f s horizon=%.6f s.",
+                mMpcN, mMpcDt, mMpcT);
     mSpeed = Param::GetConParam().speed;
     mParamMPCMaxIter = Param::GetConParam().maxIter;
     mHeight = Param::GetTaskParam().height;
@@ -205,10 +214,48 @@ void AvoidanceStateMachine::SetupROS() {
         std::bind(&AvoidanceStateMachine::DepthCallback, this, _1),
         depth_options);
 
+    if (mStrTask == "bspline") {
+        const auto topic = mNodeHandle->declare_parameter<std::string>(
+            "trajectory_topic", "/bsplinefollow/trajectory");
+        mSubTrajectory = mNodeHandle->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+            topic, rclcpp::QoS(1).transient_local(),
+            std::bind(&AvoidanceStateMachine::TrajectoryCallback, this, _1));
+    }
     mTimer = mNodeHandle->create_wall_timer(
         std::chrono::duration<double>(mConDt),
         std::bind(&AvoidanceStateMachine::Step, this));
 }
+
+void AvoidanceStateMachine::TrajectoryCallback(
+    trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr msg) {
+    if (!ValidTimedTrajectory(*msg)) {
+        RCLCPP_WARN(mNodeHandle->get_logger(), "Rejected invalid B-spline trajectory; expected world frame and timed position/velocity/acceleration");
+        return;
+    }
+    // A zero stamp means start on receipt. Other stamps are absolute ROS time.
+    if (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0) {
+        auto copy = std::make_shared<trajectory_msgs::msg::MultiDOFJointTrajectory>(*msg);
+        copy->header.stamp = mNodeHandle->now();
+        msg = copy;
+    }
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mTrajectory = msg;
+}
+
+bool AvoidanceStateMachine::SampleTrajectory(double time) {
+    trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr trajectory;
+    {
+        std::lock_guard<std::mutex> lock(mStateMutex);
+        trajectory = mTrajectory;
+    }
+    if (!trajectory) return false;
+    const double elapsed = time - rclcpp::Time(trajectory->header.stamp,
+        mNodeHandle->get_clock()->get_clock_type()).seconds();
+    if (elapsed < 0) return false;
+    mRefPath = SampleTimedTrajectory(*trajectory, elapsed, mMpcN, mMpcDt);
+    return true;
+}
+
 void AvoidanceStateMachine::OdomCallback(
     const nav_msgs::msg::Odometry::SharedPtr msg) {
     std::lock_guard<std::mutex> lock(mStateMutex);
@@ -505,6 +552,9 @@ void AvoidanceStateMachine::Step() {
     double curTime = mNodeHandle->now().seconds();
     if (mStateProcess != TASK) {
         mTauEstimator.SetActive(false, curTime);
+        if (mBlockageRecovery.Reset()) {
+            mHighLvlMpc->SetupWeights(mBlockageRecovery.Weights());
+        }
     }
     switch (mStateProcess) {
     case INIT: {
@@ -567,15 +617,32 @@ void AvoidanceStateMachine::Step() {
         break;
     }
     case TASK: {
+        // The worker publishes features only after collecting a full keyframe
+        // queue and encoding it. Wait without publishing either command path.
+        if (!std::atomic_load_explicit(&mLatestDepthFrame,
+                                       std::memory_order_acquire)) {
+            RCLCPP_DEBUG(mNodeHandle->get_logger(),
+                         "\033[95m[MPC]\033[0m Waiting for depth keyframe "
+                         "warmup; command publishing disabled.");
+            break;
+        }
         std::vector<double> u;
         std::vector<std::vector<double>> x0Array;
         UpdateOnlineTau(curTime);
-        GetInitPath();
+        if (mStrTask == "bspline" && !SampleTrajectory(curTime + mParamDecay)) {
+            PubSlowDownCmd();
+            break;
+        }
+        if (mStrTask != "bspline") GetInitPath();
         bool isSafety = true;
         double decay = mParamDecay;
         for (int iter = 0; iter < mParamMPCMaxIter; iter++) {
             double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
+            if (mStrTask == "bspline" && !SampleTrajectory(start + decay)) {
+                isSafety = false;
+                break;
+            }
             std::vector<double> collisionCostCoefficients;
             Eigen::Matrix4d horizonTwb = Eigen::Matrix4d::Identity();
             if (!QueryDepthCostCoefficients(collisionCostCoefficients,
@@ -594,10 +661,21 @@ void AvoidanceStateMachine::Step() {
                             "\033[95m[MPC]\033[0m MPC solve failed; see AcadosMpc status diagnostic.");
                 break;
             }
+            const double deltaP = mHighLvlMpc->GetPredictedPositionDelta();
+            if (mBlockageRecovery.Update(deltaP)) {
+                // Apply to the next solve, including a subsequent iteration
+                // of this control cycle. Never compound the half-weight scale.
+                mHighLvlMpc->SetupWeights(mBlockageRecovery.Weights());
+                RCLCPP_INFO(mNodeHandle->get_logger(),
+                            "[MPC] %s: predicted delta_p=%.3f m, "
+                            "collision_cost_weight=%.3f (next solve).",
+                            mBlockageRecovery.IsBlocked() ? "Blocked" : "Unblocked",
+                            deltaP, mBlockageRecovery.Weights().back());
+            }
             // The controller and visualization consume world-frame values;
             // no Horizon-frame solver output escapes this boundary.
             TransformMpcResultToWorld(horizonFrame, u, x0Array);
-            for (int i = 0; i < mMpcN; i++) {
+            for (int i = 0; mStrTask != "bspline" && i < mMpcN; i++) {
                 mRefPath[i].clear();
                 mRefPath[i].insert(mRefPath[i].end(), x0Array[i].begin(),
                                    x0Array[i].begin() + kMpcStateDim);

@@ -37,7 +37,7 @@ Function LoadSymbol(void *library, const char *name) {
 }  // namespace
 
 struct AcadosMpc::Impl {
-    using Create = AvoidMpcAcadosHandle *(*)();
+    using Create = AvoidMpcAcadosHandle *(*)(int, double);
     using Destroy = void (*)(AvoidMpcAcadosHandle *);
     using Horizon = int (*)(const AvoidMpcAcadosHandle *);
     using ProblemDataSize = int (*)(const AvoidMpcAcadosHandle *);
@@ -77,13 +77,15 @@ struct AcadosMpc::Impl {
     std::vector<double> gains;
     std::vector<double> stateGuess;
     std::vector<double> controlGuess;
+    double predictedPositionDelta = std::numeric_limits<double>::quiet_NaN();
 };
 
-AcadosMpc::AcadosMpc(double horizonTime, double dt,
+AcadosMpc::AcadosMpc(int horizonSteps, double dt,
                      const std::string &libraryPath)
     : mImpl(std::make_unique<Impl>()) {
-    if (!(horizonTime > 0.0) || !(dt > 0.0)) {
-        throw std::invalid_argument("acados MPC horizon and dt must be positive");
+    if (horizonSteps <= 0 || !std::isfinite(dt) || dt <= 0.0 ||
+        !std::isfinite(horizonSteps * dt)) {
+        throw std::invalid_argument("acados MPC N and dt must be finite and positive");
     }
     mImpl->library = dlopen(libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (mImpl->library == nullptr) {
@@ -94,7 +96,7 @@ AcadosMpc::AcadosMpc(double horizonTime, double dt,
     }
 
     mImpl->create = LoadSymbol<Impl::Create>(
-        mImpl->library, "avoid_mpc_acados_create");
+        mImpl->library, "avoid_mpc_acados_create_configured");
     mImpl->destroy = LoadSymbol<Impl::Destroy>(
         mImpl->library, "avoid_mpc_acados_destroy");
     mImpl->getHorizon = LoadSymbol<Impl::Horizon>(
@@ -110,13 +112,13 @@ AcadosMpc::AcadosMpc(double horizonTime, double dt,
     mImpl->statusString = LoadSymbol<Impl::StatusString>(
         mImpl->library, "avoid_mpc_acados_status_string");
 
-    mImpl->handle = mImpl->create();
+    mImpl->handle = mImpl->create(horizonSteps, dt);
     if (mImpl->handle == nullptr) {
         throw std::runtime_error("failed to create acados MPC solver");
     }
     mImpl->horizon = mImpl->getHorizon(mImpl->handle);
     mImpl->problemDataSize = mImpl->getProblemDataSize(mImpl->handle);
-    const int configuredHorizon = static_cast<int>(horizonTime / dt);
+    const int configuredHorizon = horizonSteps;
     if (mImpl->horizon != configuredHorizon) {
         throw std::invalid_argument(
             "acados MPC horizon mismatch: library N=" +
@@ -223,6 +225,7 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
                         std::vector<std::vector<double>> &x0Array,
                         bool faster) {
     (void)faster;
+    mImpl->predictedPositionDelta = std::numeric_limits<double>::quiet_NaN();
     const int expectedReferenceSize =
         kStateDim + mImpl->horizon * kStateDim +
         mImpl->horizon * kCoeffDim + kStateDim;
@@ -265,6 +268,13 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
         return std::numeric_limits<double>::quiet_NaN();
     }
 
+    const std::size_t lastOffset =
+        static_cast<std::size_t>(kStateDim);
+    mImpl->predictedPositionDelta = std::hypot(
+        mImpl->stateGuess[lastOffset] - mImpl->stateGuess[0],
+        mImpl->stateGuess[lastOffset + 1] - mImpl->stateGuess[1],
+        mImpl->stateGuess[lastOffset + 2] - mImpl->stateGuess[2]);
+
     u = std::move(firstControl);
     x0Array.assign(static_cast<std::size_t>(mImpl->horizon),
                    std::vector<double>(kStateDim + kControlDim, 0.0));
@@ -275,4 +285,8 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
                     kControlDim, x0Array[stage].begin() + kStateDim);
     }
     return objective;
+}
+
+double AcadosMpc::GetPredictedPositionDelta() const {
+    return mImpl->predictedPositionDelta;
 }

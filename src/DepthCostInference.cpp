@@ -1,13 +1,12 @@
 #include "DepthCostInference.h"
 #include "HorizonFrame.h"
-#include "DepthFov.h"
+#include "KeyframeManager.h"
 
 #include <Eigen/Cholesky>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <deque>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -35,7 +34,8 @@ constexpr size_t kTemporalKeyframeCount = kEncoderKeyframeAges.size();
 constexpr size_t kTemporalWindowSize = kTemporalKeyframeCount + 1;
 constexpr size_t kKeyframeQueueSize = kEncoderKeyframeAges.back() + 1;
 constexpr size_t kQueryFrameCount = 1;
-constexpr size_t kSceneTokensPerFrame = 48;
+constexpr size_t kHistoryTokensPerFrame = 48;
+constexpr size_t kCurrentTokensPerFrame = kHistoryTokensPerFrame;
 constexpr double kMaxSpeedInputScaleMultiplier = 6.0;
 constexpr int kRawDepthWidth = 64;
 constexpr int kRawDepthHeight = 48;
@@ -47,7 +47,6 @@ struct DepthCostInference::Impl {
     double speedScale = 12.0;
     double maxSpeed = 2.0;
     double collisionRq = 1.0;
-    double keyframeOverlapThreshold = 0.85;
     std::size_t sceneFeatureDim = 0;
     bool ready = false;
 
@@ -63,7 +62,7 @@ struct DepthCostInference::Impl {
     // real-time control query.
     std::mutex encoderMutex;
     std::mutex queryMutex;
-    DepthFov depthFov;
+    KeyframeManager keyframes{kKeyframeQueueSize};
 
     // These buffers retain their capacity between frames. Encoder buffers and
     // temporal-window updates are serialized by encoderMutex; waypoint-query
@@ -82,11 +81,6 @@ struct DepthCostInference::Impl {
     std::vector<float> waypointInput;
     std::vector<float> factorOutput;
 
-    struct TemporalFrame {
-        std::vector<float> rawDepth;
-        Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
-    };
-    std::deque<TemporalFrame> temporalFrames;
 };
 
 DepthCostInference::DepthCostInference() : mImpl(new Impl()) {
@@ -115,11 +109,10 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
     mImpl->speedScale = speedMtp * kMaxSpeedInputScaleMultiplier;
     mImpl->maxSpeed = maxSpeed;
     mImpl->collisionRq = collisionRq;
-    mImpl->keyframeOverlapThreshold = keyframeOverlapThreshold;
     mImpl->sceneFeatureDim = 0;
     mImpl->encoderSession.reset();
     mImpl->currentEncoderSession.reset();
-    mImpl->temporalFrames.clear();
+    mImpl->keyframes.Reset();
     mImpl->encoderSceneKeys.clear();
     mImpl->encoderSceneValues.clear();
     mImpl->currentSceneKeys.clear();
@@ -135,7 +128,8 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
         return false;
     }
     mImpl->sceneFeatureDim = static_cast<std::size_t>(featureDim);
-    mImpl->depthFov.Configure(Tbc, fovXHalfTan, fovYHalfTan, fovMaxDepth);
+    mImpl->keyframes.Configure(Tbc, fovXHalfTan, fovYHalfTan, fovMaxDepth,
+                              keyframeOverlapThreshold);
 
     if (!std::isfinite(mImpl->speedScale) || mImpl->speedScale <= 0.0 ||
         mImpl->collisionRq < 0.0) {
@@ -224,12 +218,18 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                 mImpl->currentEncoderSession->GetOutputTypeInfo(0)
                     .GetTensorTypeAndShapeInfo().GetShape();
             if (historyShape.size() != 4 ||
+                (historyShape[2] >= 0 && historyShape[2] !=
+                    static_cast<int64_t>(kTemporalKeyframeCount * kHistoryTokensPerFrame)) ||
                 historyShape[3] !=
                     static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 currentHistoryShape.size() != 4 ||
+                (currentHistoryShape[2] >= 0 && currentHistoryShape[2] !=
+                    static_cast<int64_t>(kTemporalKeyframeCount * kHistoryTokensPerFrame)) ||
                 currentHistoryShape[3] !=
                     static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 currentOutputShape.size() != 3 ||
+                (currentOutputShape[1] >= 0 && currentOutputShape[1] !=
+                    static_cast<int64_t>(kCurrentTokensPerFrame)) ||
                 currentOutputShape[2] !=
                     static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                 std::cerr << "[DepthCostInference] invalid split encoder KV "
@@ -265,6 +265,9 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
             const auto valueShape =
                 session.GetInputTypeInfo(1).GetTensorTypeAndShapeInfo().GetShape();
             if (keyShape.size() != 3 || valueShape.size() != 3 ||
+                (mImpl->currentEncoderSession &&
+                 ((keyShape[1] >= 0 && keyShape[1] != static_cast<int64_t>(kCurrentTokensPerFrame)) ||
+                  (valueShape[1] >= 0 && valueShape[1] != static_cast<int64_t>(kCurrentTokensPerFrame)))) ||
                 keyShape[2] != static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 valueShape[2] != static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                 std::cerr << "[DepthCostInference] " << modelName
@@ -384,7 +387,7 @@ bool DepthCostInference::TransformCostFactorsToWorld(
 
 void DepthCostInference::ResetTemporalState() {
     std::lock_guard<std::mutex> lock(mImpl->encoderMutex);
-    mImpl->temporalFrames.clear();
+    mImpl->keyframes.Reset();
     mImpl->encoderSceneKeys.clear();
     mImpl->encoderSceneValues.clear();
     mImpl->currentSceneKeys.clear();
@@ -395,7 +398,7 @@ void DepthCostInference::ResetTemporalState() {
 
 bool DepthCostInference::HasFullTemporalWindow() const {
     std::lock_guard<std::mutex> lock(mImpl->encoderMutex);
-    return mImpl->temporalFrames.size() >= kKeyframeQueueSize;
+    return mImpl->keyframes.IsFull();
 }
 
 bool DepthCostInference::ExtractTemporalFeatures(
@@ -436,57 +439,10 @@ bool DepthCostInference::ExtractTemporalFeatures(
         }
     }
 
-    DepthCostInference::Impl::TemporalFrame currentFrame;
-    currentFrame.rawDepth = mImpl->rawDepth;
-    currentFrame.Twb = Twb;
-    bool addedKeyframe = false;
-    double keyframeOverlap = 1.0;
-    if (mImpl->temporalFrames.empty()) {
-        addedKeyframe = true;
-    } else if (mImpl->temporalFrames.size() < kKeyframeQueueSize) {
-        addedKeyframe = true;
-    } else {
-        keyframeOverlap = mImpl->depthFov.OverlapRatio(
-            mImpl->temporalFrames.back().Twb, Twb);
-        if (keyframeOverlap < mImpl->keyframeOverlapThreshold) {
-            addedKeyframe = true;
-        }
-    }
-
-    if (addedKeyframe) {
-        if (mImpl->temporalFrames.empty()) {
-            // Start immediately with a full queue. Repeating the current
-            // frame keeps startup latency low while providing every sampled
-            // keyframe age for the fixed five-frame ONNX input.
-            for (std::size_t i = 0; i < kKeyframeQueueSize; ++i) {
-                mImpl->temporalFrames.push_back(currentFrame);
-            }
-            std::cerr << "[DepthCostInference] Initialized keyframe queue by "
-                         "repeating the current frame (size="
-                      << mImpl->temporalFrames.size() << ")." << std::endl;
-        } else if (mImpl->temporalFrames.size() < kKeyframeQueueSize) {
-            while (mImpl->temporalFrames.size() < kKeyframeQueueSize) {
-                mImpl->temporalFrames.push_back(currentFrame);
-            }
-            std::cerr << "[DepthCostInference] Filled keyframe queue with the "
-                         "current frame (size="
-                      << mImpl->temporalFrames.size() << ")." << std::endl;
-        } else {
-            mImpl->temporalFrames.push_back(std::move(currentFrame));
-            mImpl->temporalFrames.pop_front();
-            const Eigen::Vector3d position = Twb.block<3, 1>(0, 3);
-            std::cerr << "[DepthCostInference] Inserted keyframe: overlap="
-                      << keyframeOverlap << " threshold="
-                      << mImpl->keyframeOverlapThreshold << " queue="
-                      << mImpl->temporalFrames.size() << " pose=["
-                      << position.x() << ", " << position.y() << ", "
-                      << position.z() << "]." << std::endl;
-        }
-    }
-
-    if (mImpl->temporalFrames.size() != kKeyframeQueueSize) {
-        std::cerr << "[DepthCostInference] keyframe queue is not full: size="
-                  << mImpl->temporalFrames.size() << std::endl;
+    const bool addedKeyframe = mImpl->keyframes.AddFrame(mImpl->rawDepth, Twb);
+    if (!mImpl->keyframes.IsFull()) {
+        std::cerr << "[DepthCostInference] Warming up; encoding disabled: size="
+                  << mImpl->keyframes.Size() << std::endl;
         return false;
     }
 
@@ -496,7 +452,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
     // Its image is deliberately absent from both encoder inputs. Legacy models
     // keep their original current-frame origin for checkpoint compatibility.
     const Eigen::Matrix4d &encoderReferenceTwb = splitCacheableEncoder
-        ? mImpl->temporalFrames.back().Twb
+        ? mImpl->keyframes.FrameAtAge(0).Twb
         : Twb;
     const Eigen::Vector3d encoderReferencePosition =
         encoderReferenceTwb.block<3, 1>(0, 3);
@@ -633,7 +589,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 const auto info = output.GetTensorTypeAndShapeInfo();
                 const auto shape = info.GetShape();
                 const std::size_t expectedTokens =
-                    kTemporalKeyframeCount * kSceneTokensPerFrame;
+                    kTemporalKeyframeCount * kHistoryTokensPerFrame;
                 if (shape.size() != 4 || shape[0] != 1 || shape[1] <= 0 ||
                     shape[2] != static_cast<int64_t>(expectedTokens) ||
                     shape[3] !=
@@ -722,7 +678,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 const auto info = output.GetTensorTypeAndShapeInfo();
                 const auto shape = info.GetShape();
                 if (shape.size() != 3 || shape[0] != 1 ||
-                    shape[1] != static_cast<int64_t>(kSceneTokensPerFrame) ||
+                    shape[1] != static_cast<int64_t>(kCurrentTokensPerFrame) ||
                     shape[2] !=
                         static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                     return false;
@@ -762,8 +718,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
             // the reference pose only and is never copied into rawDepthSequence.
             const size_t age =
                 kEncoderKeyframeAges[kTemporalKeyframeCount - 1 - i];
-            const auto &windowFrame =
-                mImpl->temporalFrames[mImpl->temporalFrames.size() - 1 - age];
+            const auto &windowFrame = mImpl->keyframes.FrameAtAge(age);
             std::copy(windowFrame.rawDepth.begin(), windowFrame.rawDepth.end(),
                       mImpl->rawDepthSequence.begin() + i * kRawDepthCount);
             writeContext(i, windowFrame.Twb);
@@ -835,6 +790,7 @@ bool DepthCostInference::QueryWithFeature(
 
     const size_t sceneFeatureCount = sceneKeys.size();
     if (!mImpl->ready || sceneFeatureCount == 0 ||
+        sceneFeatureCount != kCurrentTokensPerFrame * mImpl->sceneFeatureDim ||
         sceneFeatureCount % mImpl->sceneFeatureDim != 0 ||
         sceneValues.size() != sceneFeatureCount || refPath.empty()) {
         return false;

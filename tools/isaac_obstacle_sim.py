@@ -22,6 +22,14 @@ def main():
     parser.add_argument("--num_envs", type=int, default=1)
     parser.add_argument("--ws-port", type=int, default=9090)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--camera-width", type=int, default=None,
+                        help="Depth ray width (default: task configuration); YOPO training: 160")
+    parser.add_argument("--camera-height", type=int, default=None,
+                        help="Depth ray height (default: task configuration); YOPO training: 90")
+    parser.add_argument("--camera-fov-h", type=float, default=None,
+                        help="Horizontal FOV in degrees (default: task configuration, 90)")
+    parser.add_argument("--camera-fov-v", type=float, default=None,
+                        help="Vertical FOV in degrees (default: square pixels, fy=fx)")
     parser.add_argument(
         "--obstacle-density", "--obstacle_density",
         dest="obstacle_density", type=float, default=None,
@@ -31,6 +39,14 @@ def main():
                         help="Environment whose drone the viewport follows (default: 0)")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
+    for name in ("camera_width", "camera_height"):
+        dimension = getattr(args, name)
+        if dimension is not None and not 0 < dimension <= 4096:
+            parser.error(f"--{name.replace('_', '-')} must be in [1, 4096]")
+    for name in ("camera_fov_h", "camera_fov_v"):
+        fov = getattr(args, name)
+        if fov is not None and (not math.isfinite(fov) or not 0.0 < fov < 180.0):
+            parser.error(f"--{name.replace('_', '-')} must be finite and between 0 and 180")
     if args.num_envs < 1:
         parser.error("--num_envs must be positive")
     if args.obstacle_density is not None and (
@@ -46,7 +62,7 @@ def main():
     import torch
     import diff.lab_tasks  # noqa: F401 - registers DiffLab gym tasks
     from diff.lab_tasks.tasks.obstacle_avoidance.depth2cost_camera_env import (
-        TASK_ID, RENDER_WIDTH, RENDER_HEIGHT, MAX_DEPTH,
+        TASK_ID,
     )
     from diff.lab.sensors.imu import HifiImuCfg
     from isaaclab_tasks.utils import parse_env_cfg
@@ -55,6 +71,10 @@ def main():
 
     task = TASK_ID
     cfg = parse_env_cfg(task, device=args.device, num_envs=args.num_envs)
+    camera_calibration = cfg.configure_depth_camera(
+        width=args.camera_width, height=args.camera_height,
+        horizontal_fov_deg=args.camera_fov_h, vertical_fov_deg=args.camera_fov_v,
+    )
     cfg.seed = args.seed
     cfg.actions.ctbr.sim2real_test = True
     # As in drop_planner's scene, update the body-rate loop at every physics
@@ -73,8 +93,8 @@ def main():
         prim_path="{ENV_REGEX_NS}/Robot/body", gravity_bias=(0.0, 0.0, 9.81),
         update_period=cfg.sim.dt,
     )
-    # Camera calibration and the native training ray grid belong to DiffLab's
-    # Depth2Cost variant. Its flight dynamics and native task criteria are inherited.
+    # The configured ray grid is rendered at source resolution. Calibration is
+    # sent with reset ACKs so sensor snapshots reflect the actual camera.
     resets = queue.Queue()
 
     class ArenaServer(Ros2WebSocketServer):
@@ -96,10 +116,7 @@ def main():
                 "obstacle_density_per_m2": obstacle_density,
                 "physics_dt": cfg.sim.dt, "decimation": cfg.decimation,
                 "episode_length_s": cfg.episode_length_s,
-                "camera": {"width": RENDER_WIDTH, "height": RENDER_HEIGHT,
-                           "max_depth": MAX_DEPTH,
-                           "fov_x_half_tan": 1.0, "fov_y_half_tan": 0.75,
-                           "body_offset": [0.0, 0.0, 0.0]},
+                "camera": camera_calibration,
             })
 
     env = None
@@ -186,7 +203,9 @@ def main():
 
         print(
             f"[Arena] Ready for bridge on port {args.ws_port}; task={task}, "
-            f"seed={args.seed}, obstacle_density={obstacle_density:g}/m^2",
+            f"seed={args.seed}, obstacle_density={obstacle_density:g}/m^2, "
+            f"camera={camera_calibration['width']}x{camera_calibration['height']}, "
+            f"FOV={camera_calibration['fov_h_deg']:.4f}x{camera_calibration['fov_v_deg']:.4f}",
             flush=True,
         )
         while app.is_running():

@@ -4,7 +4,50 @@
 #include <iostream>
 #include <vector>
 
+namespace {
+bool CheckRuntimeDiscretization(int n, double dt) {
+    auto *solver = avoid_mpc_acados_create_configured(n, dt);
+    if (solver == nullptr) return false;
+    const int size = avoid_mpc_acados_problem_data_size(solver);
+    std::vector<double> problem(size, 0.0);
+    problem[3] = 1.0;
+    const int coeff_offset = 9 + n * 9;
+    const int tau_offset = coeff_offset + n * 28 + 9 + 3;
+    const int weights_offset = tau_offset + 3;
+    problem[tau_offset] = problem[tau_offset + 1] = 6.0;
+    problem[tau_offset + 2] = 12.0;
+    problem[weights_offset + 18] = problem[weights_offset + 19] = problem[weights_offset + 20] = 1.0;
+    problem[weights_offset + 21] = 1.0;
+    for (int stage = 0; stage < n; ++stage) problem[coeff_offset + stage * 28 + 27] = 2.0;
+    const double hover[3] = {0.0, 0.0, 9.81};
+    bool valid = avoid_mpc_acados_horizon(solver) == n && size == 46 + n * 37 &&
+                 avoid_mpc_acados_set_control_bounds(solver, hover, hover) == 0;
+    std::vector<double> x((n + 1) * 9), u(n * 3);
+    double first[3], objective = NAN;
+    valid = valid && avoid_mpc_acados_solve(solver, problem.data(), size, first,
+                 x.data(), x.size(), u.data(), u.size(), &objective, nullptr) == 0;
+    valid = valid && std::isfinite(objective) && std::abs(objective - 2 * n) < 1e-8;
+    for (int stage = 0; valid && stage <= n; ++stage) {
+        valid = std::isfinite(x[stage * 9]) && std::abs(x[stage * 9] - stage * dt) < 1e-8 &&
+                std::abs(x[stage * 9 + 3] - 1.0) < 1e-8;
+    }
+    avoid_mpc_acados_destroy(solver);
+    std::cout << "runtime discretization N=" << n << " dt=" << dt
+              << (valid ? " passed\n" : " failed\n");
+    return valid;
+}
+}
+
 int main() {
+    if (avoid_mpc_acados_create_configured(0, .033) != nullptr ||
+        avoid_mpc_acados_create_configured(30, 0.0) != nullptr ||
+        avoid_mpc_acados_create_configured(30, NAN) != nullptr ||
+        avoid_mpc_acados_create_configured(30, INFINITY) != nullptr) return 8;
+    for (const int n : {1, 30, 60}) {
+        for (const double dt : {.033, .066}) {
+            if (!CheckRuntimeDiscretization(n, dt)) return 9;
+        }
+    }
     AvoidMpcAcadosHandle *solver = avoid_mpc_acados_create();
     if (solver == nullptr) {
         std::cerr << "could not create acados solver\n";

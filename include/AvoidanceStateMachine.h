@@ -4,6 +4,7 @@
 #include "COGFilter.h"
 #include "DepthCostInference.h"
 #include "HorizonFrame.h"
+#include "MpcBlockageRecovery.h"
 #include "OnlineTauEstimator.h"
 #include "VelocityYawController.h"
 #include <atomic>
@@ -28,6 +29,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <thread>
+#include <trajectory_msgs/msg/multi_dof_joint_trajectory.hpp>
 class AvoidanceStateMachine {
 private:
     enum ProcessState {
@@ -45,6 +47,8 @@ private:
     inline void InitCircleState();
     inline void GetInitPath();
     void SetupMPC();
+    void TrajectoryCallback(trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr msg);
+    bool SampleTrajectory(double time);
     void SetupROS();
     void OdomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
     void IMUCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
@@ -106,6 +110,7 @@ private:
     ProcessState mStateProcess;
 
     std::unique_ptr<AcadosMpc> mHighLvlMpc;
+    MpcBlockageRecovery mBlockageRecovery;
     DepthCostInference mDepthCostInference;
 
     COGFilter mCogFilter;
@@ -151,6 +156,8 @@ private:
     std::vector<double> mStateGlobalGoal;
 
     std::vector<std::vector<double>> mRefPath;
+    trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr mTrajectory;
+    rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr mSubTrajectory;
     std::shared_ptr<const DepthFeatureFrame> mLatestDepthFrame;
     std::thread mDepthEncoderThread;
     std::mutex mDepthEncoderMutex;

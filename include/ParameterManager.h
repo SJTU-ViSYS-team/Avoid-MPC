@@ -14,11 +14,12 @@ public:
     };
     struct ConParam {
         double dt;
-        double T;
+        int N;
         double conDt;
         int maxIter;
         double speed;
         std::vector<double> weights;
+        double blockedDeltaPThreshold;
         std::vector<double> gains;
         std::vector<double> taus;
         std::string soPath;

@@ -142,11 +142,11 @@ TEST(DepthCostInferenceTest, RunsEncoderAndCostQueryHead) {
     cv::Mat oldDepth(480, 640, CV_32FC1, cv::Scalar(10.0F));
     EXPECT_FALSE(inference.ExtractTemporalFeatures(
         oldDepth, pose, sceneKeys, sceneValues, sceneTwb));
-    for (int frame = 0; frame < 5; ++frame) {
+    for (int frame = 0; frame < 10; ++frame) {
         const bool ready = inference.ExtractTemporalFeatures(
             depth, pose, sceneKeys, sceneValues, sceneTwb);
-        EXPECT_TRUE(ready);
-        if (frame == 0) {
+        EXPECT_EQ(ready, frame == 9);
+        if (frame == 9) {
             firstSceneKeys = sceneKeys;
             firstSceneValues = sceneValues;
         }
@@ -166,8 +166,11 @@ TEST(DepthCostInferenceTest, RunsEncoderAndCostQueryHead) {
     std::vector<float> resetSceneKeys;
     std::vector<float> resetSceneValues;
     Eigen::Matrix4d resetSceneTwb = Eigen::Matrix4d::Identity();
-    ASSERT_TRUE(inference.ExtractTemporalFeatures(
-        depth, pose, resetSceneKeys, resetSceneValues, resetSceneTwb));
+    for (int frame = 0; frame < 10; ++frame) {
+        EXPECT_EQ(inference.ExtractTemporalFeatures(
+            depth, pose, resetSceneKeys, resetSceneValues, resetSceneTwb),
+            frame == 9);
+    }
     ASSERT_EQ(resetSceneKeys.size(), firstSceneKeys.size());
     for (std::size_t i = 0; i < resetSceneKeys.size(); ++i) {
         EXPECT_NEAR(resetSceneKeys[i], firstSceneKeys[i], 1e-6F);
@@ -295,6 +298,13 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     const Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
     Eigen::Matrix4d currentPose = pose;
     currentPose(0, 3) = 0.05;
+    for (int capture = 0; capture < 9; ++capture) {
+        EXPECT_FALSE(inference.ExtractTemporalFeatures(
+            firstDepth, pose, firstKeys, firstValues, firstReference));
+        EXPECT_FALSE(inference.HasFullTemporalWindow());
+        EXPECT_TRUE(firstKeys.empty());
+        EXPECT_TRUE(firstValues.empty());
+    }
     ASSERT_TRUE(inference.ExtractTemporalFeatures(
         firstDepth, pose, firstKeys, firstValues, firstReference));
     ASSERT_TRUE(inference.ExtractTemporalFeatures(
@@ -311,6 +321,113 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     EXPECT_TRUE(secondReference.isApprox(currentPose));
     EXPECT_FALSE(std::equal(firstKeys.begin(), firstKeys.end(),
                             secondKeys.begin()));
+
+    const std::vector<std::vector<double>> references = {
+        {2.0, 0.5, 0.0, 1.0, 0.0, 0.0}};
+    std::vector<double> coefficients;
+    EXPECT_TRUE(inference.QueryWithFeature(
+        firstKeys, firstValues, firstReference, references, coefficients));
+    const std::size_t retiredElements = 80U * static_cast<std::size_t>(featureDim);
+    EXPECT_FALSE(inference.QueryWithFeature(
+        std::vector<float>(retiredElements, 0.1F),
+        std::vector<float>(retiredElements, 0.2F),
+        firstReference, references, coefficients));
+
+    inference.ResetTemporalState();
+    EXPECT_FALSE(inference.HasFullTemporalWindow());
+    for (int capture = 0; capture < 10; ++capture) {
+        const bool ready = inference.ExtractTemporalFeatures(
+            firstDepth, pose, firstKeys, firstValues, firstReference);
+        ASSERT_EQ(ready, capture == 9);
+        EXPECT_EQ(inference.HasFullTemporalWindow(), capture == 9);
+        if (!ready) {
+            EXPECT_TRUE(firstKeys.empty());
+            EXPECT_TRUE(firstValues.empty());
+        }
+    }
+    EXPECT_EQ(firstKeys.size(), kCurrentElements);
+    EXPECT_EQ(firstValues.size(), kCurrentElements);
+}
+
+TEST(DepthCostInferenceTest, RejectsKeyframesOverlappingAnyQueuedFrame) {
+    const char *testDir = std::getenv("DEPTH2COST_CACHEABLE_TEST_DIR");
+    const auto path = [&](const char *name) {
+        return testDir != nullptr && *testDir != '\0'
+            ? std::string(testDir) + "/" + name
+            : ModelPath(name);
+    };
+    const auto featureDim =
+        OnnxOutputTokenDim(path("depth2cost_current_encoder.onnx"));
+    if (featureDim <= 0 ||
+        !ModelManifestUsesTokenDim(path("depth2cost_model.json"), featureDim)) {
+        GTEST_SKIP() << "split ONNX bundle lacks a consistent feature dimension";
+    }
+
+    // Identical poses have overlap 1.0, so threshold 1.0 also checks that
+    // equality rejects a keyframe rather than advancing the history queue.
+    for (const double threshold : {0.85, 1.0}) {
+        SCOPED_TRACE(threshold);
+        DepthCostInference inference;
+        DepthCostInference reference;
+        for (auto *instance : {&inference, &reference}) {
+            ASSERT_TRUE(instance->Initialize(
+                path("depth2cost_history_encoder.onnx"),
+                path("depth2cost_mlp.onnx"), Eigen::Matrix4d::Identity(),
+                1.0, 0.75, 24.0, threshold, 2.0, 2.0, 1.0,
+                static_cast<int>(featureDim), 1,
+                path("depth2cost_current_encoder.onnx")));
+        }
+        std::vector<float> keys, values, expectedKeys, expectedValues;
+        Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
+        Eigen::Matrix4d expectedTwb = Eigen::Matrix4d::Identity();
+        auto observe = [&](DepthCostInference &instance, double x, float depth,
+                           std::vector<float> &outputKeys,
+                           std::vector<float> &outputValues,
+                           Eigen::Matrix4d &outputTwb) {
+            Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
+            pose(0, 3) = x;
+            return instance.ExtractTemporalFeatures(
+                cv::Mat(48, 64, CV_32FC1, cv::Scalar(depth)), pose,
+                outputKeys, outputValues, outputTwb);
+        };
+        auto expectSameHistory = [&](double x, float depth) {
+            ASSERT_TRUE(observe(inference, x, depth, keys, values, sceneTwb));
+            ASSERT_TRUE(observe(reference, x, depth, expectedKeys,
+                                expectedValues, expectedTwb));
+            ASSERT_EQ(keys.size(), expectedKeys.size());
+            ASSERT_EQ(values.size(), expectedValues.size());
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                ASSERT_NEAR(keys[i], expectedKeys[i], 1e-6F) << "key=" << i;
+                ASSERT_NEAR(values[i], expectedValues[i], 1e-6F)
+                    << "value=" << i;
+            }
+            EXPECT_TRUE(sceneTwb.isApprox(expectedTwb));
+        };
+
+        // Collect nine real observations before either encoder is ready.
+        for (int capture = 0; capture < 9; ++capture) {
+            ASSERT_FALSE(observe(inference, 0.0, 8.0F, keys, values, sceneTwb));
+            ASSERT_FALSE(observe(reference, 0.0, 8.0F, expectedKeys,
+                                 expectedValues, expectedTwb));
+            EXPECT_FALSE(inference.HasFullTemporalWindow());
+        }
+        // These FOVs are disjoint. The reference sees only accepted keyframes.
+        expectSameHistory(0.0, 8.0F);
+        EXPECT_TRUE(inference.HasFullTemporalWindow());
+        expectSameHistory(60.0, 9.0F);
+        expectSameHistory(120.0, 10.0F);
+
+        // Age 1 is not one of the four encoder samples, but must still veto
+        // insertion. A rejected observation must not alter later history KV.
+        ASSERT_TRUE(observe(inference, 60.0, 20.0F, keys, values, sceneTwb));
+        expectSameHistory(180.0, 11.0F);
+        // The oldest queued frame must also veto a return to its position.
+        ASSERT_TRUE(observe(inference, 0.0, 21.0F, keys, values, sceneTwb));
+        expectSameHistory(240.0, 12.0F);
+        // The latest frame remains part of the comparison as well.
+        ASSERT_TRUE(observe(inference, 240.0, 22.0F, keys, values, sceneTwb));
+        expectSameHistory(300.0, 13.0F);
+    }
 }
 
 TEST(DepthCostInferenceTest, NormalizesSpeedInputAndScalesReconstructedCost) {
@@ -446,15 +563,18 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
         Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
         pose(0, 3) = 10.0 * capture; // Enough motion to insert a keyframe.
         cv::Mat depth(48, 64, CV_32FC1, cv::Scalar(capture + 1.0F));
-        ASSERT_TRUE(inference.ExtractTemporalFeatures(
-            depth, pose, sceneKeys, sceneValues, sceneTwb));
+        const bool ready = inference.ExtractTemporalFeatures(
+            depth, pose, sceneKeys, sceneValues, sceneTwb);
+        ASSERT_EQ(ready, capture >= 9);
+        EXPECT_EQ(inference.HasFullTemporalWindow(), capture >= 9);
+        if (!ready) {
+            EXPECT_TRUE(sceneKeys.empty());
+            EXPECT_TRUE(sceneValues.empty());
+            continue;
+        }
         EXPECT_TRUE(inference.HasFullTemporalWindow());
         EXPECT_TRUE(sceneTwb.isApprox(pose));
-        if (capture == 0) {
-            expectEncoderInputs({0, 0, 0, 0}, 0.0, 1.0F);
-        } else if (capture == 1) {
-            expectEncoderInputs({0, 0, 0, 0}, 10.0, 2.0F);
-        } else if (capture == 9) {
+        if (capture == 9) {
             expectEncoderInputs({0, 3, 5, 7}, 90.0, 10.0F);
         } else if (capture == 11) {
             expectEncoderInputs({2, 5, 7, 9}, 110.0, 12.0F);
@@ -477,8 +597,11 @@ TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
     inference.ResetTemporalState();
     EXPECT_FALSE(inference.HasFullTemporalWindow());
     cv::Mat depth(48, 64, CV_32FC1, cv::Scalar(1.0F));
-    ASSERT_TRUE(inference.ExtractTemporalFeatures(
-        depth, Eigen::Matrix4d::Identity(), sceneKeys, sceneValues, sceneTwb));
+    for (int capture = 0; capture < 10; ++capture) {
+        ASSERT_EQ(inference.ExtractTemporalFeatures(
+            depth, Eigen::Matrix4d::Identity(), sceneKeys, sceneValues, sceneTwb),
+            capture == 9);
+    }
     EXPECT_TRUE(inference.HasFullTemporalWindow());
     EXPECT_TRUE(sceneTwb.isApprox(Eigen::Matrix4d::Identity()));
     expectEncoderInputs({0, 0, 0, 0}, 0.0, 1.0F);

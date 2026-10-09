@@ -16,8 +16,12 @@ constexpr int kNx = AVOID_MPC_ACADOS_STATE_DIM;
 constexpr int kNu = AVOID_MPC_ACADOS_CONTROL_DIM;
 constexpr int kNc = AVOID_MPC_ACADOS_COST_COEFF_DIM;
 constexpr int kNw = AVOID_MPC_ACADOS_WEIGHTS_DIM;
-constexpr int kNp = 72;
+constexpr int kNp = 73;
+static_assert(kNp == AVOID_MPC_ACADOS_NP, "regenerate acados solver with runtime dt parameter");
 constexpr double kGravity = 9.81;
+#ifndef AVOID_MPC_ACADOS_DEFAULT_DT
+#error "build C ABI with AVOID_MPC_ACADOS_DEFAULT_DT from the generator config"
+#endif
 
 int ProblemDataSize(int horizon) {
     return kNx + horizon * kNx + horizon * kNc + kNx + kNu + kNu + kNw;
@@ -47,18 +51,33 @@ struct AvoidMpcAcadosHandle {
     ocp_nlp_out *output = nullptr;
     ocp_nlp_solver *solver = nullptr;
     int horizon = AVOID_MPC_ACADOS_N;
+    double dt = AVOID_MPC_ACADOS_DEFAULT_DT;
     int last_sqp_iterations = -1;
     double last_kkt_norm = INFINITY;
 };
 
 extern "C" AvoidMpcAcadosHandle *avoid_mpc_acados_create(void) {
+    return avoid_mpc_acados_create_configured(AVOID_MPC_ACADOS_N,
+                                              AVOID_MPC_ACADOS_DEFAULT_DT);
+}
+
+extern "C" AvoidMpcAcadosHandle *avoid_mpc_acados_create_configured(
+    int horizon_steps, double dt) {
+    if (horizon_steps <= 0 || !std::isfinite(dt) || dt <= 0.0 ||
+        !std::isfinite(horizon_steps * dt)) {
+        return nullptr;
+    }
     auto *handle = new (std::nothrow) AvoidMpcAcadosHandle();
     if (handle == nullptr) {
         return nullptr;
     }
+    handle->horizon = horizon_steps;
+    handle->dt = dt;
     handle->capsule = avoid_mpc_acados_acados_create_capsule();
+    std::vector<double> time_steps(horizon_steps, dt);
     if (handle->capsule == nullptr ||
-        avoid_mpc_acados_acados_create(handle->capsule) != 0) {
+        avoid_mpc_acados_acados_create_with_discretization(
+            handle->capsule, horizon_steps, time_steps.data()) != 0) {
         if (handle->capsule != nullptr) {
             avoid_mpc_acados_acados_free_capsule(handle->capsule);
         }
@@ -70,6 +89,18 @@ extern "C" AvoidMpcAcadosHandle *avoid_mpc_acados_create(void) {
     handle->input = avoid_mpc_acados_acados_get_nlp_in(handle->capsule);
     handle->output = avoid_mpc_acados_acados_get_nlp_out(handle->capsule);
     handle->solver = avoid_mpc_acados_acados_get_nlp_solver(handle->capsule);
+
+    // Generated update_time_steps also sets cost scaling to dt. Preserve the
+    // original objective: every shooting stage has unit cost scaling.
+    double cost_scaling = 1.0;
+    std::vector<double> parameters(kNp, 0.0);
+    parameters[72] = dt;
+    for (int stage = 0; stage <= handle->horizon; ++stage) {
+        ocp_nlp_cost_model_set(handle->config, handle->dims, handle->input,
+                               stage, "scaling", &cost_scaling);
+        avoid_mpc_acados_acados_update_params(handle->capsule, stage,
+                                              parameters.data(), kNp);
+    }
 
     double x[kNx] = {};
     double u[kNu] = {0.0, 0.0, kGravity};
@@ -213,10 +244,12 @@ extern "C" int avoid_mpc_acados_solve(
                     stage_parameter.data() + dst);
         dst += kNw;
         stage_parameter[dst] = stage == n - 1 ? 1.0 : 0.0;
+        stage_parameter[72] = handle->dt;
         avoid_mpc_acados_acados_update_params(
             handle->capsule, stage, stage_parameter.data(), kNp);
     }
     std::fill(stage_parameter.begin(), stage_parameter.end(), 0.0);
+    stage_parameter[72] = handle->dt;
     avoid_mpc_acados_acados_update_params(
         handle->capsule, n, stage_parameter.data(), kNp);
 

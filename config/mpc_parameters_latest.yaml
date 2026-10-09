@@ -1,12 +1,12 @@
 avoid_mpc:
   ros__parameters:
-    mpc_T: 2.0 # 2.0 for 2m/s, 1.0 others
-    mpc_dt: 0.066 # 0.066 for 2m/s, 0.033 others
+    mpc_N: 30 # Prediction steps; horizon duration = mpc_N * mpc_dt.
+    mpc_dt: 0.033 # Runtime RK4 prediction step in seconds.
     mpc_max_iter: 1
     use_drag_coefficient: 0
 
     goal_p_x: 50.0
-    goal_p_y: 50.0
+    goal_p_y: 10.0
     goal_p_z: 50.0
     goal_v_x: 1.0
     goal_v_y: 0.0
@@ -19,18 +19,20 @@ avoid_mpc:
     path_p_y: 10.0
     path_p_z: 10.0
     path_v_x: 0.0
-    path_v_y: 0.0
-    path_v_z: 0.0
+    path_v_y: 1.0
+    path_v_z: 1.0
     path_a_x: 0.0
     path_a_y: 0.0
     path_a_z: 0.0
 
-    u_a_x: 2.0
-    u_a_y: 2.0
-    u_a_z: 2.0
+    u_a_x: 1.0
+    u_a_y: 1.0
+    u_a_z: 1.0
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 1.5
+    collision_cost_weight: 3.0
+    # Halve collision weight while ||p_N - p_0|| is below this distance (meters).
+    mpc_blocked_delta_p_threshold: 0.1
 
     tau_a_x: 6.09837416
     tau_a_y: 6.21675029
@@ -40,10 +42,10 @@ avoid_mpc:
     gain_a_y: 0.999999
     gain_a_z: 0.999999
 
-    speed: 2.0
+    speed: 12.0
     # collision_rq = drone_radius + inflation_coefficient + speed * mpc_dt
     drone_radius: 0.2
-    inflation_coefficient: 0.2
+    inflation_coefficient: 0.3
 
     a_min_z: 5.0
     a_max_z: 15.0
@@ -87,10 +89,10 @@ avoid_mpc:
     depth_cost_fov_x_half_tan: 1.0
     depth_cost_fov_y_half_tan: 1.0
     depth_cost_fov_max_depth: 24.0
-    # Add a keyframe when the latest keyframe covers less than this fraction
+    # Add a keyframe only when every queued keyframe covers less than this fraction
     # of the current frame's FOV volume. Must stay below 0.90.
     depth_cost_keyframe_overlap_threshold: 0.80
     depth_cost_speed_mtp: 2.0
-    depth_cost_feature_dim: 192
+    depth_cost_feature_dim: 96
     # Four threads minimized encoder/query latency on the deployment CPU.
     depth_cost_intra_op_threads: 1
