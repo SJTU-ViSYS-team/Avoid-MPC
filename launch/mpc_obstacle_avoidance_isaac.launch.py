@@ -63,6 +63,7 @@ def launch_setup(context):
         name="arena_bridge", output="screen", parameters=[{
             "ws_host": value("ws_host"), "ws_port": int(value("ws_port")),
             "expected_num_envs": num_envs,
+            "map_seed": value("seed"),
         }],
         additional_env={
             "no_proxy": ",".join([value("ws_host"), "localhost", "127.0.0.1",
@@ -99,6 +100,7 @@ def launch_setup(context):
 def generate_launch_description():
     share = get_package_share_directory("avoid_mpc")
     defaults = {
+        "seed": os.environ.get("ISAAC_ARENA_SEED", ""),
         "num_envs": "5",
         "ws_host": os.environ.get("ISAAC_ARENA_WS_HOST", "localhost"),
         "ws_port": os.environ.get("ISAAC_ARENA_WS_PORT", "9090"),

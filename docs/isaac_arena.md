@@ -44,7 +44,7 @@ export PYTHONPATH="/home/zlz/DiffLab:/home/zlz/DiffLab/extensions/diff.lab:/home
   --headless --num_envs 1 --seed 42 --obstacle-density 0.10
 ```
 
-此入口加载 DiffLab 的 `DiffLab-Quadcopter-CTBR-Obstacle-Avoidance-Depth2Cost-v0`。该配置继承原始避障任务，仅调整相机及其深度观测格式，保留原场景的飞机、控制参数、障碍物、随机化、接触碰撞和目标到达判据。任务成功平面为 `x=30 m`，ROS MPC 的默认 `goal_x=31 m`，使控制器在穿过成功平面后再制动；地形长度为 `34 m`。每次 Arena 启动桥接器时请求 reset；reset 会先切换到一块新的随机障碍物区域，再同步重置飞机和目标。训练环境的自动 reset 被禁用，终态保持到下一轮；不会把自动开始的下一回合混入同一次评测。该评测配置没有仿真时限或越界终止项。
+此入口加载 DiffLab 的 `DiffLab-Quadcopter-CTBR-Obstacle-Avoidance-Depth2Cost-v0`。该配置继承原始避障任务的飞机、控制参数、障碍物分布、接触碰撞和目标到达判据。任务成功平面为 `x=30 m`，ROS MPC 的默认 `goal_x=31 m`，使控制器在穿过成功平面后再制动；地形长度为 `34 m`。每次 Arena 启动桥接器时请求 reset；仿真器为每个 env 重新生成障碍物，更新 USD/PhysX 碰撞体与深度相机的 Warp 网格，再同步重置飞机和目标。每个 env 使用独立的固定区域，不再从预生成的 50 块地图中选图。训练环境的自动 reset 被禁用，终态保持到下一轮；不会把自动开始的下一回合混入同一次评测。该评测配置没有仿真时限或越界终止项。
 
 适配项：输入 CTBR 使用物理单位，增加带重力偏置的 IMU。相机按训练网格原生渲染 `64×48`，水平/垂直半视场正切为 `1.0/0.75`，轴向最大深度 `24 m`，相机相对机体平移为零、标称安装俯仰为 10°。重新导出的 ONNX 直接接收 `64×48`，传输及模型中均没有 resize；保留训练的逆深度变换和 `2×2 MaxPool`。深度以 `32FC1` 米制数据经 zlib 无损压缩传输。原示例的 JPEG 链路不能用于深度避障。
 
@@ -107,4 +107,31 @@ launch 可覆盖 `speed`（默认保留最新配置的 `8 m/s`）、`height`、`
 `SUCCESS` 表示所有环境无碰撞穿过 `x=30 m` 平面；`COLLISION` 表示任一环境发生接触碰撞；非有限状态或终点前持续停止记为 `INCOMPLETE`。持续停止指飞机已进入 `BFCTRL_STATUS_CMD`、飞行超过 1 m，随后三轴速度模长连续 3 秒不超过 0.1 m/s。该判据由 Arena 根据 ROS 里程计判断，不依赖 DiffLab 的仿真时限或越界终止项。碰撞优先于结束。Arena 等所有环境进入终态后再等待 2 秒收集消息。终端每轮显示成功率、平均速度和最大速度，最终显示总体环境成功率以及全程平均/最大速度。速度只统计 `/drone_N/bfctrl/statue` 为 `BFCTRL_STATUS_CMD`（COMMAND，值为 4）期间的里程计，并截断进入终态后的样本；多环境中已结束飞机被冻结等待其他环境，其尾段不计入飞行速度。
 
 障碍物数量按 `--obstacle-density × 34 m × 10 m` 四舍五入计算；默认密度为
-`0.10 个/m²`，即每块地形 34 个障碍物，`0` 表示无障碍物。每轮 reset 都会切换到新的随机障碍物区域；`--seed` 控制场景及随机数序列。比较算法时需保持模型、速度、相机配置、障碍物密度、种子和轮数一致。仿真不自动退出，评测结束后可用 Ctrl+C 关闭。
+`0.10 个/m²`，即每个 env 的区域生成 34 个障碍物，`0` 表示无障碍物。
+
+地图由 `(基础种子, 1-based 测试轮次, env_id, 地形配置)` 确定，使用独立的 NumPy RNG。
+相同种子与配置下，第 N 轮的 env i 始终得到相同地图，与先前的飞行时长、随机数消耗、
+reset 调用顺序无关；不同轮次和 env 分别生成新地图（密度为 0 时仅有地面）。
+基础种子可在 Arena TUI 的 `Seed (all iterations)` 填写（如 `42`），也可使用
+`run_isaac_arena.sh --seed 42` 或 YAML `seed: 42`，配置会保存并随每轮 reset 传给仿真器。
+留空时使用仿真启动参数 `--seed`（默认 `42`）。高级配置 `seeds` 可指定每轮不同种子，
+与共享的 `seed` 二选一。基础种子控制地图生成；每轮还会派生一个独立种子重置飞机初态。
+
+桥接器从 `iter_N/iteration.json` 读取实际轮次 N 并随 reset 发送。使用新的 `--comment`
+结果目录从第 1 轮开始，即可在同一个仿真进程中重新评测相同地图序列；向已有目录追加时，
+继续使用该目录的轮次编号。没有 Arena 编号的手动 reset 从 `--start-iteration`（默认 1）
+开始计数；显式发送 `seed` 而不发送 `iteration` 会将地图序列重置到第 1 轮。
+每轮 `bridge_state.jsonl` 的 reset 记录包含 `iteration`、`seed`、
+`map_generation: fresh_per_reset_v1`，以及各 env 的 `map_seed` 和 `geometry_sha256`。
+哈希在飞机局部坐标系计算，便于直接比较不同算法的地图。
+
+更新代码后需要重启仿真器；ROS bridge/launch 通过 symlink-install 使用更新后的源文件。
+比较算法时需保持模型、速度、相机配置、障碍物密度、种子和轮次一致。
+仿真不自动退出，评测结束后可用 Ctrl+C 关闭。
+
+实测回归（5 个 env，检查碰撞体与相机射线一致、跨轮新图、重播地图/初态/深度）：
+
+```bash
+PYTHONPATH=/home/zlz/DiffLab:/home/zlz/DiffLab/extensions/diff.lab:/home/zlz/DiffLab/extensions/diff.lab_assets:/home/zlz/DiffLab/extensions/diff.lab_tasks \
+  /home/zlz/miniconda3/envs/env_isaaclab/bin/python -u test/check_isaac_fresh_maps.py --headless
+```

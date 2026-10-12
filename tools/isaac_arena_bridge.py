@@ -40,6 +40,8 @@ class ArenaBridge(ROS2BridgeClient):
         self.terminal_publishers = {}
         self.terminal = {}
         self.record = None
+        self.expected_seed = None
+        self.expected_iteration = None
         super().__init__()
         self.terminal_timer = self.create_timer(0.1, self.publish_terminal)
 
@@ -50,7 +52,27 @@ class ArenaBridge(ROS2BridgeClient):
         if output_dir:
             Path(output_dir).mkdir(parents=True, exist_ok=True)
             self.record = open(Path(output_dir) / "bridge_state.jsonl", "w", encoding="utf-8")
+            iteration_file = Path(output_dir) / "iteration.json"
+            if iteration_file.is_file():
+                self.expected_iteration = json.loads(iteration_file.read_text())["iteration"]
+        seed = self.declare_parameter("map_seed", "").value or os.environ.get("ISAAC_ARENA_SEED")
+        self.expected_seed = None if seed is None else int(seed)
         super()._connect()
+
+    def reset_environment(self):
+        """Request the numbered evaluation map, independent of previous flights."""
+        message = {"type": "reset"}
+        if self.expected_iteration is not None:
+            message["iteration"] = self.expected_iteration
+        if self.expected_seed is not None:
+            message["seed"] = self.expected_seed
+        if self.object_prim_paths:
+            message.update(objects=self.object_prim_paths, object_publish_divisor=self.object_publish_divisor)
+        if self.camera_prim_paths:
+            message.update(cameras=self.camera_prim_paths, image_publish_divisor=self.image_publish_divisor)
+        self._send_message(message)
+        if self.record_on_start:
+            self.send_record_control(enabled=True, path=self.record_path)
 
     def create_publishers(self, num_envs):
         super().create_publishers(num_envs)
@@ -78,6 +100,10 @@ class ArenaBridge(ROS2BridgeClient):
                     raise ValueError("Use tools/isaac_obstacle_sim.py; the stock simulator lacks metric depth and outcomes")
                 if data.get("num_envs") != self.expected_num_envs:
                     raise ValueError("Simulator num_envs does not match ISAAC_ARENA_NUM_ENVS")
+                if self.expected_iteration is not None and data.get("iteration") != self.expected_iteration:
+                    raise ValueError("Simulator did not apply the requested map iteration; restart the simulator")
+                if self.expected_seed is not None and data.get("seed") != self.expected_seed:
+                    raise ValueError("Simulator did not apply the requested seed")
                 for state in self.terminal.values():
                     state.update({key: False for key in TERMINAL_KEYS})
             if kind in ("arena_status", "depth"):

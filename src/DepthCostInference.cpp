@@ -34,8 +34,6 @@ constexpr size_t kTemporalKeyframeCount = kEncoderKeyframeAges.size();
 constexpr size_t kTemporalWindowSize = kTemporalKeyframeCount + 1;
 constexpr size_t kKeyframeQueueSize = kEncoderKeyframeAges.back() + 1;
 constexpr size_t kQueryFrameCount = 1;
-constexpr size_t kHistoryTokensPerFrame = 48;
-constexpr size_t kCurrentTokensPerFrame = kHistoryTokensPerFrame;
 constexpr double kMaxSpeedInputScaleMultiplier = 6.0;
 constexpr int kRawDepthWidth = 64;
 constexpr int kRawDepthHeight = 48;
@@ -48,6 +46,10 @@ struct DepthCostInference::Impl {
     double maxSpeed = 2.0;
     double collisionRq = 1.0;
     std::size_t sceneFeatureDim = 0;
+    // Read the token contract from the split ONNX graphs. Older bundles use
+    // 48 image tokens; new bundles use 80 tokens for every padded frame.
+    std::size_t historyTokensPerFrame = 48;
+    std::size_t currentTokensPerFrame = 48;
     bool ready = false;
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "depth_cost_inference"};
@@ -110,6 +112,8 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
     mImpl->maxSpeed = maxSpeed;
     mImpl->collisionRq = collisionRq;
     mImpl->sceneFeatureDim = 0;
+    mImpl->historyTokensPerFrame = 48;
+    mImpl->currentTokensPerFrame = 48;
     mImpl->encoderSession.reset();
     mImpl->currentEncoderSession.reset();
     mImpl->keyframes.Reset();
@@ -178,6 +182,8 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
             mImpl->encoderSession.reset();
             return false;
         }
+        mImpl->mlpSession.reset(
+            new Ort::Session(mImpl->env, mlpPath.c_str(), mImpl->sessionOptions));
         if (!currentEncoderPath.empty()) {
             mImpl->currentEncoderSession.reset(new Ort::Session(
                 mImpl->env, currentEncoderPath.c_str(), mImpl->sessionOptions));
@@ -217,19 +223,36 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
             const auto currentOutputShape =
                 mImpl->currentEncoderSession->GetOutputTypeInfo(0)
                     .GetTensorTypeAndShapeInfo().GetShape();
+            const auto queryKeyShape = mImpl->mlpSession->GetInputTypeInfo(0)
+                .GetTensorTypeAndShapeInfo().GetShape();
+            // Encoder output token axes may be symbolic. The receiving input
+            // contracts carry the fixed counts, then runtime output checks
+            // enforce those counts after each inference.
+            if (currentHistoryShape.size() != 4 || queryKeyShape.size() != 3 ||
+                (currentHistoryShape[2] != 192 && currentHistoryShape[2] != 320) ||
+                (queryKeyShape[1] != 48 && queryKeyShape[1] != 80)) {
+                std::cerr << "[DepthCostInference] unsupported split encoder "
+                             "token grid; expected 48 or 80 tokens per frame."
+                          << std::endl;
+                return false;
+            }
+            mImpl->historyTokensPerFrame =
+                static_cast<std::size_t>(currentHistoryShape[2]) / kTemporalKeyframeCount;
+            mImpl->currentTokensPerFrame =
+                static_cast<std::size_t>(queryKeyShape[1]);
             if (historyShape.size() != 4 ||
                 (historyShape[2] >= 0 && historyShape[2] !=
-                    static_cast<int64_t>(kTemporalKeyframeCount * kHistoryTokensPerFrame)) ||
+                    static_cast<int64_t>(kTemporalKeyframeCount * mImpl->historyTokensPerFrame)) ||
                 historyShape[3] !=
                     static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 currentHistoryShape.size() != 4 ||
                 (currentHistoryShape[2] >= 0 && currentHistoryShape[2] !=
-                    static_cast<int64_t>(kTemporalKeyframeCount * kHistoryTokensPerFrame)) ||
+                    static_cast<int64_t>(kTemporalKeyframeCount * mImpl->historyTokensPerFrame)) ||
                 currentHistoryShape[3] !=
                     static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 currentOutputShape.size() != 3 ||
                 (currentOutputShape[1] >= 0 && currentOutputShape[1] !=
-                    static_cast<int64_t>(kCurrentTokensPerFrame)) ||
+                    static_cast<int64_t>(mImpl->currentTokensPerFrame)) ||
                 currentOutputShape[2] !=
                     static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                 std::cerr << "[DepthCostInference] invalid split encoder KV "
@@ -249,8 +272,6 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                 return false;
             }
         }
-        mImpl->mlpSession.reset(
-            new Ort::Session(mImpl->env, mlpPath.c_str(), mImpl->sessionOptions));
         auto validateWaypointModel = [&](const Ort::Session &session,
                                          const char *modelName) -> bool {
             if (session.GetInputCount() != 3) {
@@ -266,8 +287,8 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                 session.GetInputTypeInfo(1).GetTensorTypeAndShapeInfo().GetShape();
             if (keyShape.size() != 3 || valueShape.size() != 3 ||
                 (mImpl->currentEncoderSession &&
-                 ((keyShape[1] >= 0 && keyShape[1] != static_cast<int64_t>(kCurrentTokensPerFrame)) ||
-                  (valueShape[1] >= 0 && valueShape[1] != static_cast<int64_t>(kCurrentTokensPerFrame)))) ||
+                 ((keyShape[1] >= 0 && keyShape[1] != static_cast<int64_t>(mImpl->currentTokensPerFrame)) ||
+                  (valueShape[1] >= 0 && valueShape[1] != static_cast<int64_t>(mImpl->currentTokensPerFrame)))) ||
                 keyShape[2] != static_cast<int64_t>(mImpl->sceneFeatureDim) ||
                 valueShape[2] != static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                 std::cerr << "[DepthCostInference] " << modelName
@@ -589,7 +610,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 const auto info = output.GetTensorTypeAndShapeInfo();
                 const auto shape = info.GetShape();
                 const std::size_t expectedTokens =
-                    kTemporalKeyframeCount * kHistoryTokensPerFrame;
+                    kTemporalKeyframeCount * mImpl->historyTokensPerFrame;
                 if (shape.size() != 4 || shape[0] != 1 || shape[1] <= 0 ||
                     shape[2] != static_cast<int64_t>(expectedTokens) ||
                     shape[3] !=
@@ -678,7 +699,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 const auto info = output.GetTensorTypeAndShapeInfo();
                 const auto shape = info.GetShape();
                 if (shape.size() != 3 || shape[0] != 1 ||
-                    shape[1] != static_cast<int64_t>(kCurrentTokensPerFrame) ||
+                    shape[1] != static_cast<int64_t>(mImpl->currentTokensPerFrame) ||
                     shape[2] !=
                         static_cast<int64_t>(mImpl->sceneFeatureDim)) {
                     return false;
@@ -696,7 +717,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
                 mImpl->currentSceneKeys.size() !=
                     mImpl->currentSceneValues.size()) {
                 std::cerr << "[DepthCostInference] current encoder must return "
-                             "exactly 48 scene K/V tokens."
+                             "the configured scene K/V token count."
                           << std::endl;
                 return false;
             }
@@ -744,7 +765,7 @@ bool DepthCostInference::ExtractTemporalFeatures(
             return false;
         }
         // Historical KV are consumed inside the current encoder. Downstream
-        // The waypoint cost head always receives only the current frame's 48 tokens.
+        // the waypoint cost head receives all tokens of the current frame.
         sceneKeys = mImpl->currentSceneKeys;
         sceneValues = mImpl->currentSceneValues;
     } else {
@@ -790,7 +811,7 @@ bool DepthCostInference::QueryWithFeature(
 
     const size_t sceneFeatureCount = sceneKeys.size();
     if (!mImpl->ready || sceneFeatureCount == 0 ||
-        sceneFeatureCount != kCurrentTokensPerFrame * mImpl->sceneFeatureDim ||
+        sceneFeatureCount != mImpl->currentTokensPerFrame * mImpl->sceneFeatureDim ||
         sceneFeatureCount % mImpl->sceneFeatureDim != 0 ||
         sceneValues.size() != sceneFeatureCount || refPath.empty()) {
         return false;

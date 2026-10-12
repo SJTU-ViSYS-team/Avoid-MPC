@@ -95,6 +95,23 @@ class ArenaBridgeTest(unittest.TestCase):
         self.assertEqual(list(self.bridge.sub_extra_cmd), [0])
         self.assertEqual(self.bridge.depth_publishers[0].topic_name, "/drone_0/depth")
 
+    def test_reset_requests_numbered_map_and_seed(self):
+        self.bridge.expected_iteration = 7
+        self.bridge.expected_seed = 42
+        with patch.object(self.bridge, "_send_message") as send:
+            self.bridge.reset_environment()
+        self.assertEqual(send.call_args.args[0], {"type": "reset", "iteration": 7, "seed": 42})
+
+    def test_wrong_iteration_or_seed_never_initializes(self):
+        self.bridge.expected_iteration = 7
+        self.bridge.expected_seed = 42
+        self.reset(iteration=6, seed=42)
+        self.assertFalse(self.bridge.is_init)
+        self.reset(iteration=7, seed=43)
+        self.assertFalse(self.bridge.is_init)
+        self.reset(iteration=7, seed=42)
+        self.assertTrue(self.bridge.is_init)
+
 
 if __name__ == "__main__":
     unittest.main()

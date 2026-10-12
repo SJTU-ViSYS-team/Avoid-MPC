@@ -22,6 +22,8 @@ def main():
     parser.add_argument("--num_envs", type=int, default=1)
     parser.add_argument("--ws-port", type=int, default=9090)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--start-iteration", type=int, default=1,
+                        help="First 1-based map iteration when no Arena iteration is supplied")
     parser.add_argument("--camera-width", type=int, default=None,
                         help="Depth ray width (default: task configuration); YOPO training: 160")
     parser.add_argument("--camera-height", type=int, default=None,
@@ -39,6 +41,8 @@ def main():
                         help="Environment whose drone the viewport follows (default: 0)")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
+    if args.seed < 0 or args.start_iteration < 1:
+        parser.error("--seed must be non-negative and --start-iteration must be positive")
     for name in ("camera_width", "camera_height"):
         dimension = getattr(args, name)
         if dimension is not None and not 0 < dimension <= 4096:
@@ -68,6 +72,7 @@ def main():
     from isaaclab_tasks.utils import parse_env_cfg
     from standalone.ros2.websocket_bridge import Ros2WebSocketServer
     from standalone.ros2.camera_follower import EntityCameraFollower, ViewportCameraFollowerCfg
+    from diff.lab_tasks.tasks.obstacle_avoidance.fresh_terrain import configure_fresh_obstacle_maps
 
     task = TASK_ID
     cfg = parse_env_cfg(task, device=args.device, num_envs=args.num_envs)
@@ -89,6 +94,7 @@ def main():
     if args.obstacle_density is not None:
         obstacle_field_cfg.obstacle_density = args.obstacle_density
     obstacle_density = float(obstacle_field_cfg.obstacle_density)
+    maps = configure_fresh_obstacle_maps(cfg, args.seed, args.start_iteration)
     cfg.scene.hifi_imu = HifiImuCfg(
         prim_path="{ENV_REGEX_NS}/Robot/body", gravity_bias=(0.0, 0.0, 9.81),
         update_period=cfg.sim.dt,
@@ -102,8 +108,13 @@ def main():
             data = json.loads(message)
             if data.get("type") != "reset":
                 return super()._on_message_received(client, server, message)
+            seed, iteration = data.get("seed"), data.get("iteration")
+            if ((seed is not None and (type(seed) is not int or seed < 0))
+                    or (iteration is not None and (type(iteration) is not int or iteration < 1))):
+                self._send_message(client, {"type": "error", "message": "invalid reset seed/iteration"})
+                return
             # All PhysX/GPU operations happen on the simulation thread.
-            request = {"done": threading.Event(), "error": None}
+            request = {"done": threading.Event(), "error": None, "seed": seed, "iteration": iteration}
             resets.put(request)
             if not request["done"].wait(30.0) or request["error"]:
                 self._send_message(client, {"type": "error", "message": "reset failed"})
@@ -111,7 +122,9 @@ def main():
             self._send_message(client, {
                 "type": "reset", "num_envs": self.num_envs,
                 "protocol": "avoid_mpc_arena_v2",
-                "task": task, "seed": args.seed,
+                "task": task, "seed": request["base_seed"],
+                "iteration": request["applied_iteration"],
+                "map_generation": "fresh_per_reset_v1",
                 "terrain_tiles": request.get("terrain_tiles", []),
                 "obstacle_density_per_m2": obstacle_density,
                 "physics_dt": cfg.sim.dt, "decimation": cfg.decimation,
@@ -221,18 +234,17 @@ def main():
                     with server.cmd_lock:
                         server.current_cmds.clear()
                     outcomes[:] = [None] * args.num_envs
+                    base_seed = maps.base_seed if request["seed"] is None else request["seed"]
+                    iteration = request["iteration"]
+                    if iteration is None:
+                        iteration = maps.next_iteration if request["seed"] is None else 1
+                    maps.set_sequence(base_seed, iteration)
                     with torch.inference_mode():
-                        env.reset()
-                    terrain = env.scene.terrain
-                    request["terrain_tiles"] = [
-                        {
-                            "env_id": i,
-                            "row": int(terrain.terrain_levels[i].item()),
-                            "column": int(terrain.terrain_types[i].item()),
-                        }
-                        for i in range(args.num_envs)
-                    ]
-                    print(f"[Arena] reset terrain tiles: {request['terrain_tiles']}", flush=True)
+                        env.reset(seed=maps.reset_seed)
+                    request["base_seed"] = base_seed
+                    request["applied_iteration"] = iteration
+                    request["terrain_tiles"] = maps.records
+                    print(f"[Arena] generated fresh maps: {maps.records}", flush=True)
                     frozen = robot.data.root_state_w.clone()
                     ready = True
                 except Exception as exc:

@@ -63,6 +63,16 @@ std::int64_t OnnxOutputTokenDim(const std::string &path) {
     }
 }
 
+std::int64_t OnnxCurrentTokenCount(const std::string &path) {
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "token_count_check");
+    Ort::SessionOptions options;
+    const auto queryPath = path.substr(0, path.find_last_of('/') + 1) + "depth2cost_mlp.onnx";
+    Ort::Session session(env, queryPath.c_str(), options);
+    const auto shape = session.GetInputTypeInfo(0)
+                           .GetTensorTypeAndShapeInfo().GetShape();
+    return shape.size() == 3 ? shape[1] : -1;
+}
+
 double EvaluateCost(const std::vector<double> &coefficients,
                     const Eigen::Vector3d &position,
                     const Eigen::Vector3d &velocity) {
@@ -310,7 +320,8 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     ASSERT_TRUE(inference.ExtractTemporalFeatures(
         secondDepth, currentPose, secondKeys, secondValues, secondReference));
 
-    constexpr std::size_t kTokensPerFrame = 48U;
+    const auto kTokensPerFrame = OnnxCurrentTokenCount(path("depth2cost_current_encoder.onnx"));
+    ASSERT_TRUE(kTokensPerFrame == 48 || kTokensPerFrame == 80);
     const std::size_t kCurrentElements =
         kTokensPerFrame * static_cast<std::size_t>(featureDim);
     ASSERT_EQ(firstKeys.size(), kCurrentElements);
@@ -327,10 +338,11 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     std::vector<double> coefficients;
     EXPECT_TRUE(inference.QueryWithFeature(
         firstKeys, firstValues, firstReference, references, coefficients));
-    const std::size_t retiredElements = 80U * static_cast<std::size_t>(featureDim);
+    const std::size_t incompatibleElements =
+        (kTokensPerFrame == 80 ? 48U : 80U) * static_cast<std::size_t>(featureDim);
     EXPECT_FALSE(inference.QueryWithFeature(
-        std::vector<float>(retiredElements, 0.1F),
-        std::vector<float>(retiredElements, 0.2F),
+        std::vector<float>(incompatibleElements, 0.1F),
+        std::vector<float>(incompatibleElements, 0.2F),
         firstReference, references, coefficients));
 
     inference.ResetTemporalState();
@@ -445,8 +457,10 @@ TEST(DepthCostInferenceTest, NormalizesSpeedInputAndScalesReconstructedCost) {
     options.SetIntraOpNumThreads(1);
     Ort::Session mlp(env, path("depth2cost_mlp.onnx").c_str(), options);
     const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    std::vector<float> keys(48 * featureDim, 0.1F), values(48 * featureDim, 0.2F);
-    const std::array<int64_t, 3> kvShape = {1, 48, featureDim};
+    const auto tokens = OnnxCurrentTokenCount(path("depth2cost_current_encoder.onnx"));
+    ASSERT_TRUE(tokens == 48 || tokens == 80);
+    std::vector<float> keys(tokens * featureDim, 0.1F), values(tokens * featureDim, 0.2F);
+    const std::array<int64_t, 3> kvShape = {1, tokens, featureDim};
     const std::array<int64_t, 2> waypointShape = {1, 8};
     const std::vector<std::vector<double>> references = {{2.0, 0.5, -0.3, 1.0, 0.1, 0.2}};
     for (const double maxSpeed : {0.0, 2.0, 24.0}) {

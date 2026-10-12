@@ -81,7 +81,7 @@
     "reference_depth_encoded": false,
     "used_by": "cost_query"
   },
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run7/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run17/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -154,7 +154,7 @@
   },
   "depth_preprocessing": {
     "clamp": [
-      0.3,
+      0.1,
       24.0
     ],
     "input_name": "raw_depth",
@@ -188,11 +188,11 @@
       64
     ]
   },
-  "exported_at": "2026-10-09T11:31:49.332711+00:00",
+  "exported_at": "2026-10-12T09:10:13.199055+00:00",
   "files": {
-    "depth2cost_current_encoder.onnx": "f59465ffe93c9a966dad9a40aed56ef37d853b01982e58af7ed94ec1f530772d",
-    "depth2cost_history_encoder.onnx": "334cd6400cef530e80dc3490f05e5d482c10ac2c19d7217dcc6aeee27d593cf4",
-    "depth2cost_mlp.onnx": "f1b6637b0868eccce8eab129d3920f7d793ed1d7fb8e21338a9ac53d118560a5"
+    "depth2cost_current_encoder.onnx": "240d39357b81a86b3a41ef59691c735a1d46181a8e717898945f4104518cef2e",
+    "depth2cost_history_encoder.onnx": "d6e00c841b6aa98860dcb41d229bece912b855a886c00bbf04207c76e070783e",
+    "depth2cost_mlp.onnx": "50b052f1709a8930f7a7c45ad2674175bf87b92134a57f5d8f0d08a9911308fc"
   },
   "max_speed_input": {
     "deployment_max_speed_parameter": "speed",
@@ -201,6 +201,7 @@
     "randomization_upper_bound_multiplier": 6.0
   },
   "temporal_window": {
+    "blank_patch_border": 1,
     "cached_kv_frame_indices": [
       0,
       1,
@@ -209,10 +210,10 @@
     ],
     "current_frame_index": 5,
     "current_patch_grid": [
-      6,
-      8
+      8,
+      10
     ],
-    "current_tokens_per_frame": 48,
+    "current_tokens_per_frame": 80,
     "deployment_overlap_threshold": 0.85,
     "deployment_sampling": "latest_keyframe_fov_overlap",
     "deployment_sequence": [
@@ -231,12 +232,21 @@
       2,
       3
     ],
+    "history_patch_grid": [
+      8,
+      10
+    ],
+    "image_patch_grid": [
+      6,
+      8
+    ],
     "query_output_frame_indices": [
       5
     ],
     "reference_frame_index": 4,
     "size": 6,
-    "tokens_per_frame": 48,
+    "spatial_position_encoding": "one_shared_learned_8x10_table_for_all_frames_and_tokens",
+    "tokens_per_frame": 80,
     "training_sampling": "six_random_chronological_frames"
   },
   "waypoint_input": [
