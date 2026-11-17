@@ -73,15 +73,20 @@
       64
     ],
     "interface": "split_history_cache_current_query_vit_encoder",
+    "query_layout": "shared_scene_kv_v1",
     "query_scene_kv_shape": [
-      "batch",
+      1,
       "current_tokens_per_frame",
       96
+    ],
+    "query_waypoint_shape": [
+      "queries",
+      8
     ],
     "reference_depth_encoded": false,
     "used_by": "cost_query"
   },
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run17/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run32/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -91,9 +96,9 @@
       0.1,
       0.1,
       0.1,
-      0.001,
-      0.1,
-      0.1
+      0.0001,
+      0.0001,
+      0.0001
     ],
     "Q_regularizer_order": [
       "px",
@@ -188,11 +193,11 @@
       64
     ]
   },
-  "exported_at": "2026-10-12T09:10:13.199055+00:00",
+  "exported_at": "2026-11-16T12:10:10.962285+00:00",
   "files": {
-    "depth2cost_current_encoder.onnx": "240d39357b81a86b3a41ef59691c735a1d46181a8e717898945f4104518cef2e",
-    "depth2cost_history_encoder.onnx": "d6e00c841b6aa98860dcb41d229bece912b855a886c00bbf04207c76e070783e",
-    "depth2cost_mlp.onnx": "50b052f1709a8930f7a7c45ad2674175bf87b92134a57f5d8f0d08a9911308fc"
+    "depth2cost_current_encoder.onnx": "9bafa8b9e83f79fc518a1bb3cc7f3e4d36afab3952b36bef3332f0f3298938ca",
+    "depth2cost_history_encoder.onnx": "309744d085ecb562354469d05299168b5ef03f8852242e12a78651506391229f",
+    "depth2cost_mlp.onnx": "3af325afff367aac6f9b3ba6fd71763a5af8d67caaed9b73227b8d6465fba347"
   },
   "max_speed_input": {
     "deployment_max_speed_parameter": "speed",

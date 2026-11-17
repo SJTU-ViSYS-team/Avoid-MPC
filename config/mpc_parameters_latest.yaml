@@ -1,14 +1,19 @@
 avoid_mpc:
   ros__parameters:
-    mpc_N: 30 # Prediction steps; horizon duration = mpc_N * mpc_dt.
-    mpc_dt: 0.033 # Runtime RK4 prediction step in seconds. 0.066 for 2m/s;
+    con_dt: 0.01 # Control timer period (s).
+    mpc_N: 50 # Prediction steps; horizon duration = mpc_N * mpc_dt.
+    mpc_dt: 0.02 # Runtime RK4 prediction step in seconds. 
     mpc_max_iter: 1
     use_drag_coefficient: 0
+    # Body-axis linear D (1/s) and quadratic Q (1/m), with v_b = R(a_1)^T v_1.
+    # Publish u + R(a_1) [D v_b + Q (v_b * abs(v_b))]; set both arrays to zero to disable.
+    rotor_drag_coefficients: [0.2, 0.2, 0.8]
+    rotor_drag_quadratic_coefficients: [0.01, 0.01, 0.04]
 
     goal_p_x: 50.0
-    goal_p_y: 10.0
+    goal_p_y: 50.0
     goal_p_z: 50.0
-    goal_v_x: 1.0
+    goal_v_x: 50.0
     goal_v_y: 0.0
     goal_v_z: 0.0
     goal_a_x: 0.0
@@ -25,24 +30,24 @@ avoid_mpc:
     path_a_y: 0.0
     path_a_z: 0.0
 
-    u_a_x: 1.0
-    u_a_y: 1.0
-    u_a_z: 1.0
+    u_a_x: 0.3
+    u_a_y: 0.3
+    u_a_z: 0.5
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 3.0
+    collision_cost_weight: 1.0
     # Halve collision weight while ||p_N - p_0|| is below this distance (meters).
     mpc_blocked_delta_p_threshold: 0.1
 
-    tau_a_x: 40.09837416
-    tau_a_y: 40.21675029
-    tau_a_z: 40.79816293
+    tau_a_x: 40.0
+    tau_a_y: 40.0
+    tau_a_z: 40.0
 
     gain_a_x: 0.999999
     gain_a_y: 0.999999
     gain_a_z: 0.999999
 
-    speed: 8.0
+    speed: 2.0
     # collision_rq = drone_radius + inflation_coefficient + speed * mpc_dt
     drone_radius: 0.2
     inflation_coefficient: 0.3
@@ -51,7 +56,7 @@ avoid_mpc:
     a_max_z: 15.0
     a_max_xy: 10.0
 
-    height: 1.5
+    height: 1.0
     goal_x: 500.0
 
     T_b_c: [0.0, 0.0, 1.0, 0.05,
@@ -59,14 +64,14 @@ avoid_mpc:
             0.0, -1.0, 0.0, 0.01,
             0.0, 0.0, 0.0, 1.0]
 
-    decay: 0.006
-    use_odom_est: true
+    decay: 0.002
+    use_odom_est: false
 
     slow_down_kp: 0.3
     slow_down_kd: 0.3
 
     # First-order velocity-heading yaw response and low-speed hold threshold.
-    yaw_time_constant: 5.0
+    yaw_time_constant: 1.0
     yaw_min_horizontal_speed: 0.1
 
     # Online acceleration-response identification. Keep disabled in the base
@@ -91,8 +96,8 @@ avoid_mpc:
     depth_cost_fov_max_depth: 24.0
     # Add a keyframe only when every queued keyframe covers less than this fraction
     # of the current frame's FOV volume. Must stay below 0.90.
-    depth_cost_keyframe_overlap_threshold: 0.80
+    depth_cost_keyframe_overlap_threshold: 0.70
     depth_cost_speed_mtp: 2.0
     depth_cost_feature_dim: 96
     # Four threads minimized encoder/query latency on the deployment CPU.
-    depth_cost_intra_op_threads: 1
+    depth_cost_intra_op_threads: 2

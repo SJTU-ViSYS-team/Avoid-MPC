@@ -13,17 +13,19 @@
   <depend>cv_bridge</depend>
   <depend>sensor_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>std_msgs</depend>
   <depend>trajectory_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>diagnostic_msgs</depend>
   <depend>quadrotor_msgs</depend>
 
   <exec_depend>rclpy</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>bsplinefollow</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>betaflight_ctrl</exec_depend>
+  <exec_depend>airsim_ros2_pkgs</exec_depend>
   <exec_depend>ros2_difflab_bridge</exec_depend>
   <exec_depend>isaac_arena</exec_depend>
 

@@ -1,6 +1,8 @@
 #include "AvoidanceStateMachine.h"
 #include "ParameterManager.h"
-#include "TimedTrajectory.h"
+#include "MpcReference.h"
+#include "MpcTerminalReference.h"
+#include "RotorDragCompensation.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -59,10 +61,6 @@ void AvoidanceStateMachine::InitCircleState() {
     mStateGlobalGoal = {0., 0., mHeight, 0., 0., 0., 0., 0., 0.};
 }
 void AvoidanceStateMachine::GetInitPath() {
-    if (mStrTask == "bspline") {
-        SampleTrajectory(mNodeHandle->now().seconds() + mParamDecay);
-        return;
-    }
     GetCurStateQuad(mNodeHandle->now().seconds() + mParamDecay);
     Eigen::Vector3d pos;
     std::vector<double> stateGlobalGoal;
@@ -214,45 +212,44 @@ void AvoidanceStateMachine::SetupROS() {
         std::bind(&AvoidanceStateMachine::DepthCallback, this, _1),
         depth_options);
 
-    if (mStrTask == "bspline") {
-        const auto topic = mNodeHandle->declare_parameter<std::string>(
-            "trajectory_topic", "/bsplinefollow/trajectory");
-        mSubTrajectory = mNodeHandle->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
-            topic, rclcpp::QoS(1).transient_local(),
-            std::bind(&AvoidanceStateMachine::TrajectoryCallback, this, _1));
+    if (mStrTask == "reference") {
+        if (!mNodeHandle->has_parameter("reference_topic")) {
+            mNodeHandle->declare_parameter<std::string>(
+                "reference_topic", "/mpc/reference");
+        }
+        if (!mNodeHandle->has_parameter("reference_timeout")) {
+            mNodeHandle->declare_parameter<double>("reference_timeout", 0.5);
+        }
+        mReferenceTimeout = mNodeHandle->get_parameter("reference_timeout").as_double();
+        if (!std::isfinite(mReferenceTimeout) || mReferenceTimeout <= 0)
+            throw std::invalid_argument("reference_timeout must be finite and positive");
+        const auto topic = mNodeHandle->get_parameter("reference_topic").as_string();
+        mSubReference = mNodeHandle->create_subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>(
+            topic, rclcpp::QoS(1),
+            std::bind(&AvoidanceStateMachine::ReferenceCallback, this, _1));
     }
     mTimer = mNodeHandle->create_wall_timer(
         std::chrono::duration<double>(mConDt),
         std::bind(&AvoidanceStateMachine::Step, this));
 }
 
-void AvoidanceStateMachine::TrajectoryCallback(
+void AvoidanceStateMachine::ReferenceCallback(
     trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr msg) {
-    if (!ValidTimedTrajectory(*msg)) {
-        RCLCPP_WARN(mNodeHandle->get_logger(), "Rejected invalid B-spline trajectory; expected world frame and timed position/velocity/acceleration");
+    auto states = ParseMpcReference(*msg, mMpcN, mMpcDt);
+    if (!states) {
+        RCLCPP_WARN(mNodeHandle->get_logger(), "Rejected invalid MPC reference; expected N world-frame P/V/A stages with MPC sample spacing");
         return;
     }
-    // A zero stamp means start on receipt. Other stamps are absolute ROS time.
-    if (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0) {
-        auto copy = std::make_shared<trajectory_msgs::msg::MultiDOFJointTrajectory>(*msg);
-        copy->header.stamp = mNodeHandle->now();
-        msg = copy;
-    }
     std::lock_guard<std::mutex> lock(mStateMutex);
-    mTrajectory = msg;
+    mExternalReference = std::move(*states);
+    mReferenceTime = mNodeHandle->now().seconds();
 }
 
-bool AvoidanceStateMachine::SampleTrajectory(double time) {
-    trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr trajectory;
-    {
-        std::lock_guard<std::mutex> lock(mStateMutex);
-        trajectory = mTrajectory;
-    }
-    if (!trajectory) return false;
-    const double elapsed = time - rclcpp::Time(trajectory->header.stamp,
-        mNodeHandle->get_clock()->get_clock_type()).seconds();
-    if (elapsed < 0) return false;
-    mRefPath = SampleTimedTrajectory(*trajectory, elapsed, mMpcN, mMpcDt);
+bool AvoidanceStateMachine::UpdateReference(double time) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    const double age = time - mReferenceTime;
+    if (mExternalReference.empty() || age < 0 || age > mReferenceTimeout) return false;
+    mRefPath = mExternalReference;
     return true;
 }
 
@@ -318,10 +315,15 @@ void AvoidanceStateMachine::DepthCallback(
     const cv::Mat &depthImage = cvImage->image;
 
     Eigen::Matrix4d Twb = Eigen::Matrix4d::Identity();
+    bool takingOffOrAirborne = false;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
+        if (!mbIsReceiveOdom) {
+            return;
+        }
         Twb.block<3, 3>(0, 0) = mQuat.toRotationMatrix();
         Twb.block<3, 1>(0, 3) = mPos;
+        takingOffOrAirborne = mVel.z() > 0.1 || mPos.z() >= 0.6 * mHeight;
     }
 
     PendingDepthFrame pending;
@@ -334,6 +336,17 @@ void AvoidanceStateMachine::DepthCallback(
         std::lock_guard<std::mutex> lock(mDepthEncoderMutex);
         if (mStopDepthEncoder) {
             return;
+        }
+        if (!mDepthCaptureStarted) {
+            // Do not fill the initial ten-frame queue with duplicates while
+            // bfctrl waits on the ground. Airborne starts can capture at once.
+            if (!takingOffOrAirborne) {
+                return;
+            }
+            mDepthCaptureStarted = true;
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "[MPC] Starting takeoff depth keyframes at z=%.3f m.",
+                        Twb(2, 3));
         }
         pending.generation = mDepthEncoderGeneration;
         // A slow encoder must not build latency by processing stale images.
@@ -360,7 +373,7 @@ void AvoidanceStateMachine::DepthEncoderLoop() {
         auto frame = std::make_shared<DepthFeatureFrame>();
         if (!mDepthCostInference.ExtractTemporalFeatures(
                 pending.depthImage, pending.Twb, frame->sceneKeys,
-                frame->sceneValues, frame->sceneTwb)) {
+                frame->sceneValues, frame->sceneTwb, &frame->referenceTwb)) {
             if (mDepthCostInference.HasFullTemporalWindow()) {
                 RCLCPP_ERROR(
                     mNodeHandle->get_logger(),
@@ -399,6 +412,7 @@ void AvoidanceStateMachine::ResetDepthEncoderState() {
     // old-generation result is discarded when it reaches the publish step.
     std::lock_guard<std::mutex> lock(mDepthEncoderMutex);
     ++mDepthEncoderGeneration;
+    mDepthCaptureStarted = false;
     mPendingDepthFrame.reset();
     std::atomic_store_explicit(
         &mLatestDepthFrame, std::shared_ptr<const DepthFeatureFrame>{},
@@ -464,12 +478,13 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
         return false;
     }
 
-    // Keep the learned cost in the current camera-frame Horizon frame. State and
-    // reference conversion below puts every other MPC input in that frame too.
+    // Query the network in its trained live-frame horizon, then express the
+    // polynomial and every MPC input in the KV snapshot's reference horizon.
+    horizonTwb = depthFrame->referenceTwb;
     if (!mDepthCostInference.QueryWithFeature(
             depthFrame->sceneKeys, depthFrame->sceneValues,
             depthFrame->sceneTwb,
-            mRefPath, coefficients, false)) {
+            mRefPath, coefficients, false, nullptr, &horizonTwb)) {
         RCLCPP_ERROR(mNodeHandle->get_logger(),
                      "\033[95m[MPC]\033[0m Collision-cost ViT query failed for latest frame window.");
         return false;
@@ -482,7 +497,6 @@ bool AvoidanceStateMachine::QueryDepthCostCoefficients(
                      expectedCoefficientCount, coefficients.size());
         return false;
     }
-    horizonTwb = depthFrame->sceneTwb;
     const HorizonFrame horizonFrame(horizonTwb);
     std::vector<std::vector<double>> horizonRefPath;
     horizonRefPath.reserve(mRefPath.size());
@@ -506,16 +520,13 @@ std::vector<double> AvoidanceStateMachine::GetRefStates(
     }
     vecRefStates.insert(vecRefStates.end(), coefficients.begin(),
                         coefficients.end());
-    std::vector<double> vecTarget = mRefPath.back();
     Eigen::Vector3d pos;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
         pos = mPos;
     }
-    double targetdX = mSpeed * mMpcT - std::max(0., vecTarget[0] - pos.x());
-    targetdX = std::max(0., targetdX);
-    vecTarget[0] += targetdX;
-    vecTarget[1] = 0.;
+    const auto vecTarget = MpcTerminalReference(
+        mRefPath.back(), mStrTask, mSpeed, mMpcT, pos.x());
     const std::vector<double> horizonTarget =
         horizonFrame.WorldToHorizonState(vecTarget);
     vecRefStates.insert(vecRefStates.end(), horizonTarget.begin(),
@@ -608,11 +619,14 @@ void AvoidanceStateMachine::Step() {
                         "\033[95m[MPC]\033[0m Reach target height, start task.");
             mStateProcess = TASK;
             rclcpp::sleep_for(std::chrono::seconds(1));
-            // Depth callbacks run continuously during INIT/WAIT/TAKEOFF.  The
-            // temporal encoder must start the task with the same zero hidden
-            // state used at the beginning of a training sequence; otherwise
-            // takeoff/ground frames leak into the first task prediction.
-            ResetDepthEncoderState();
+            // Depth callbacks run continuously during INIT/WAIT/TAKEOFF.
+            // Preserve that keyframe window and its cached features so the
+            // first task query can use the scene observed during ascent.
+            RCLCPP_INFO(mNodeHandle->get_logger(),
+                        "[MPC] Preserving takeoff depth keyframes; window %s.",
+                        std::atomic_load_explicit(&mLatestDepthFrame,
+                                                  std::memory_order_acquire)
+                            ? "ready" : "warming up");
         }
         break;
     }
@@ -628,21 +642,18 @@ void AvoidanceStateMachine::Step() {
         }
         std::vector<double> u;
         std::vector<std::vector<double>> x0Array;
+        std::vector<double> nextPredictedState;
         UpdateOnlineTau(curTime);
-        if (mStrTask == "bspline" && !SampleTrajectory(curTime + mParamDecay)) {
+        if (mStrTask == "reference" && !UpdateReference(curTime)) {
             PubSlowDownCmd();
             break;
         }
-        if (mStrTask != "bspline") GetInitPath();
+        if (mStrTask != "reference") GetInitPath();
         bool isSafety = true;
         double decay = mParamDecay;
         for (int iter = 0; iter < mParamMPCMaxIter; iter++) {
             double start = mNodeHandle->now().seconds();
             GetCurStateQuad(start + decay);
-            if (mStrTask == "bspline" && !SampleTrajectory(start + decay)) {
-                isSafety = false;
-                break;
-            }
             std::vector<double> collisionCostCoefficients;
             Eigen::Matrix4d horizonTwb = Eigen::Matrix4d::Identity();
             if (!QueryDepthCostCoefficients(collisionCostCoefficients,
@@ -675,7 +686,9 @@ void AvoidanceStateMachine::Step() {
             // The controller and visualization consume world-frame values;
             // no Horizon-frame solver output escapes this boundary.
             TransformMpcResultToWorld(horizonFrame, u, x0Array);
-            for (int i = 0; mStrTask != "bspline" && i < mMpcN; i++) {
+            nextPredictedState = horizonFrame.HorizonToWorldState(
+                mHighLvlMpc->GetNextPredictedState());
+            for (int i = 0; mStrTask != "reference" && i < mMpcN; i++) {
                 mRefPath[i].clear();
                 mRefPath[i].insert(mRefPath[i].end(), x0Array[i].begin(),
                                    x0Array[i].begin() + kMpcStateDim);
@@ -686,8 +699,8 @@ void AvoidanceStateMachine::Step() {
                         iter, solveObjective,
                         mNodeHandle->now().seconds() - start, decay);
         }
-        if (isSafety) {
-            PubCmd(u);
+        if (isSafety && u.size() == 3 && nextPredictedState.size() >= kMpcStateDim) {
+            PubCmd(u, nextPredictedState);
         } else {
             RCLCPP_INFO(mNodeHandle->get_logger(),
                         "\033[95m[MPC]\033[0m Slow down.");
@@ -708,7 +721,9 @@ void AvoidanceStateMachine::Step() {
     }
     PublishTauFitStatus(curTime);
 }
-void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
+void AvoidanceStateMachine::PubCmd(
+    const std::vector<double> &u,
+    const std::vector<double> &nextPredictedState) {
     Eigen::Vector3d vel;
     {
         std::lock_guard<std::mutex> lock(mStateMutex);
@@ -717,15 +732,23 @@ void AvoidanceStateMachine::PubCmd(std::vector<double> &u) {
     quadrotor_msgs::msg::Command cmdMsg;
     cmdMsg.header.stamp = mNodeHandle->now();
     cmdMsg.mode = quadrotor_msgs::msg::Command::ACCELERATION_MODE;
-    cmdMsg.acceleration.x = u[0];
-    cmdMsg.acceleration.y = u[1];
-    cmdMsg.acceleration.z = u[2];
     cmdMsg.yaw = UpdateVelocityYaw(vel);
+    const Eigen::Vector3d compensation = PredictRotorDragCompensation(
+        Eigen::Vector3d(nextPredictedState[6], nextPredictedState[7],
+                        nextPredictedState[8]),
+        Eigen::Vector3d(nextPredictedState[3], nextPredictedState[4],
+                        nextPredictedState[5]),
+        cmdMsg.yaw, Param::GetConParam().rotorDragCoefficients,
+        Param::GetConParam().rotorDragQuadraticCoefficients);
+    const Eigen::Vector3d acceleration =
+        Eigen::Vector3d(u[0], u[1], u[2]) + compensation;
+    cmdMsg.acceleration.x = acceleration.x();
+    cmdMsg.acceleration.y = acceleration.y();
+    cmdMsg.acceleration.z = acceleration.z();
     mPubCmd->publish(cmdMsg);
     const double commandTime = rclcpp::Time(cmdMsg.header.stamp).seconds();
     mTauEstimator.SetActive(true, commandTime);
-    mTauEstimator.RecordCommand(commandTime,
-                                Eigen::Vector3d(u[0], u[1], u[2]));
+    mTauEstimator.RecordCommand(commandTime, acceleration);
 }
 void AvoidanceStateMachine::PubSlowDownCmd() {
     mTauEstimator.SetActive(false, mNodeHandle->now().seconds());
@@ -761,11 +784,8 @@ double AvoidanceStateMachine::UpdateVelocityYaw(
         std::lock_guard<std::mutex> lock(mStateMutex);
         quat = mQuat;
     }
-    const double currentYaw = std::atan2(
-        2.0 * (quat.w() * quat.z() + quat.x() * quat.y()),
-        1.0 - 2.0 * (quat.y() * quat.y() + quat.z() * quat.z()));
-    return mYawController.Update(currentYaw, velocity.x(), velocity.y(),
-                                 mConDt);
+    const Eigen::Vector3d bodyXAxis = quat.toRotationMatrix().col(0);
+    return mYawController.Update(bodyXAxis, velocity, mConDt);
 }
 void AvoidanceStateMachine::UpdateOnlineTau(double curTime) {
     if (!mParamTauFitEnable || mAppliedTaus.size() < 3) {

@@ -20,6 +20,7 @@ def main():
     if str(training_root) not in sys.path:
         sys.path.insert(0, str(training_root))
     from model import DepthWaypointCostNet, replace_invalid_depth
+    from export_depth2cost_onnx import find_training_args, read_training_heads
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -69,15 +70,18 @@ def main():
     )
 
     checkpoint = Path(manifest["checkpoint"])
-    model = DepthWaypointCostNet(feature_dim=feature_dim).eval()
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    saved_args = saved.get("args", {})
+    heads = saved_args.get("transformer_heads")
+    if heads is None:
+        heads = read_training_heads(find_training_args(checkpoint.parent))
+    model = DepthWaypointCostNet(feature_dim=feature_dim, transformer_heads=heads).eval()
+    from export_depth2cost_onnx import load_compatible_state_dict
     state_dict = saved.get("state_dict", saved)
-    state_dict = {
-        key: value
-        for key, value in state_dict.items()
-        if not key.startswith("adjustment_mlp.")
-    }
-    model.load_state_dict(state_dict, strict=True)
+    if saved.get("checkpoint_type") == "terminal_waypoint_dp":
+        state_dict = {k.removeprefix("backbone."): v for k, v in state_dict.items()
+                      if k.startswith("backbone.")}
+    load_compatible_state_dict(model, state_dict)
     torch.set_num_threads(2)
     torch.backends.mha.set_fastpath_enabled(False)
 
@@ -115,24 +119,24 @@ def main():
                 "history_values": history_values,
             },
         )
-        factors = cost_session.run(
-            None,
-            {
+        query_inputs = {
                 "scene_keys": scene_keys,
                 "scene_values": scene_values,
                 "waypoint": waypoint,
-            },
-        )[0]
+        }
+        outputs = cost_session.run(None, query_inputs)
+        factors = outputs[0]
 
         history_tensor = torch.from_numpy(history_depth).flatten(0, 1)
         current_tensor = torch.from_numpy(current_depth).flatten(0, 1)
         history_clean = replace_invalid_depth(history_tensor, 24.0)
         current_clean = replace_invalid_depth(current_tensor, 24.0)
+        clamp_min, clamp_max = manifest["depth_preprocessing"]["clamp"]
         history_input = F.max_pool2d(
-            3.0 / history_clean.clamp(0.3, 24.0) - 0.6, 2, 2
+            3.0 / history_clean.clamp(clamp_min, clamp_max) - 0.6, 2, 2
         ).reshape(1, 4, 1, 24, 32)
         current_input = F.max_pool2d(
-            3.0 / current_clean.clamp(0.3, 24.0) - 0.6, 2, 2
+            3.0 / current_clean.clamp(clamp_min, clamp_max) - 0.6, 2, 2
         ).reshape(1, 1, 1, 24, 32)
         with torch.no_grad():
             reference_history_keys, reference_history_values = (
@@ -146,10 +150,11 @@ def main():
                 reference_history_keys,
                 reference_history_values,
             )
+            reference_waypoint = torch.from_numpy(waypoint).clone()
             reference_factors = model.query_cost(
                 reference_scene_keys,
                 reference_scene_values,
-                torch.from_numpy(waypoint),
+                reference_waypoint,
             )
 
         comparisons = {
@@ -167,6 +172,7 @@ def main():
             )
 
     results["checkpoint"] = str(checkpoint)
+    results["transformer_heads"] = heads
     results["files"] = manifest["files"]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(results, indent=2) + "\n")

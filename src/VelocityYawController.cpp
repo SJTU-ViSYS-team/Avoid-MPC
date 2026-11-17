@@ -6,6 +6,7 @@
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kMinTimeConstant = 1e-3;
+constexpr double kMinProjectionNorm = 1e-6;
 } // namespace
 
 VelocityYawController::VelocityYawController()
@@ -19,24 +20,13 @@ void VelocityYawController::Configure(double timeConstant,
     mMinHorizontalSpeed = std::max(minHorizontalSpeed, 0.0);
 }
 
-double VelocityYawController::Update(double currentYaw, double velocityX,
-                                     double velocityY, double dt) {
-    if (!mInitialized) {
-        mYaw = std::isfinite(currentYaw) ? NormalizeAngle(currentYaw) : 0.0;
-        mInitialized = true;
-    }
-
-    if (!std::isfinite(velocityX) || !std::isfinite(velocityY) ||
-        std::hypot(velocityX, velocityY) < mMinHorizontalSpeed ||
-        !std::isfinite(dt) || dt <= 0.0) {
-        return mYaw;
-    }
-
-    const double desiredYaw = std::atan2(velocityY, velocityX);
-    const double yawError = NormalizeAngle(desiredYaw - mYaw);
-    const double alpha = 1.0 - std::exp(-dt / mTimeConstant);
-    mYaw = NormalizeAngle(mYaw + alpha * yawError);
-    return mYaw;
+double VelocityYawController::Update(const Eigen::Vector3d &bodyXAxis,
+                                     const Eigen::Vector3d &desiredDirection,
+                                     double dt) {
+    const Eigen::Vector2d actualXY = bodyXAxis.head<2>().normalized();
+    const Eigen::Vector2d desiredXY = desiredDirection.head<2>().normalized();
+    const Eigen::Vector2d dirTarget = mTimeConstant * actualXY + desiredXY;        
+    return std::atan2(dirTarget.y(), dirTarget.x());
 }
 
 void VelocityYawController::Reset() {

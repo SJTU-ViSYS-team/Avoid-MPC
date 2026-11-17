@@ -1,5 +1,12 @@
 # 使用 Isaac Arena 评测避障
 
+B 样条跟踪与避障可使用一键入口 `mpc_bspline_isaac.launch.py`，
+详见 [B 样条 Isaac 使用说明](bspline_isaac.md)。
+
+从跟踪任务切回 `obstacle_avoidance` 时，`task_params` 应为 `{}`。
+Arena 界面在任务名称改变时清空上一任务的参数；本包运行入口也会清理历史配置中残留的
+`publish_reference` 等跟踪专用参数。旧结果目录不会因此重算，比较不同任务时应使用新 comment。
+
 使用 `/home/zlz/bf_ctrl/src/isaac_arena` 的 `obstacle_avoidance` task。
 控制桥接沿用 `drop_planner` 的 `ros2_difflab_bridge`，在本仓库内扩展米制深度图和终态消息。DiffLab 的 `obstacle_avoidance/depth2cost_camera_env.py` 提供与已部署 depth2cost run28 对齐的相机配置；Arena 和原始 ROS 桥接包无需修改。
 
@@ -44,7 +51,7 @@ export PYTHONPATH="/home/zlz/DiffLab:/home/zlz/DiffLab/extensions/diff.lab:/home
   --headless --num_envs 1 --seed 42 --obstacle-density 0.10
 ```
 
-此入口加载 DiffLab 的 `DiffLab-Quadcopter-CTBR-Obstacle-Avoidance-Depth2Cost-v0`。该配置继承原始避障任务的飞机、控制参数、障碍物分布、接触碰撞和目标到达判据。任务成功平面为 `x=30 m`，ROS MPC 的默认 `goal_x=31 m`，使控制器在穿过成功平面后再制动；地形长度为 `34 m`。每次 Arena 启动桥接器时请求 reset；仿真器为每个 env 重新生成障碍物，更新 USD/PhysX 碰撞体与深度相机的 Warp 网格，再同步重置飞机和目标。每个 env 使用独立的固定区域，不再从预生成的 50 块地图中选图。训练环境的自动 reset 被禁用，终态保持到下一轮；不会把自动开始的下一回合混入同一次评测。该评测配置没有仿真时限或越界终止项。
+此入口加载 DiffLab 的 `DiffLab-Quadcopter-CTBR-Obstacle-Avoidance-Depth2Cost-v0`。该配置继承原始避障任务的飞机、控制参数、障碍物分布和目标到达判据，并从地面起飞；初始支撑接触的处理见下文。任务成功平面为 `x=30 m`，ROS MPC 的默认 `goal_x=31 m`，使控制器在穿过成功平面后再制动；地形长度为 `34 m`。每次 Arena 启动桥接器时请求 reset；仿真器为每个 env 重新生成障碍物，更新 USD/PhysX 碰撞体与深度相机的 Warp 网格，再同步重置飞机和目标。每个 env 使用独立的固定区域，不再从预生成的 50 块地图中选图。训练环境的自动 reset 被禁用，终态保持到下一轮；不会把自动开始的下一回合混入同一次评测。该评测配置没有仿真时限或越界终止项。
 
 适配项：输入 CTBR 使用物理单位，增加带重力偏置的 IMU。相机按训练网格原生渲染 `64×48`，水平/垂直半视场正切为 `1.0/0.75`，轴向最大深度 `24 m`，相机相对机体平移为零、标称安装俯仰为 10°。重新导出的 ONNX 直接接收 `64×48`，传输及模型中均没有 resize；保留训练的逆深度变换和 `2×2 MaxPool`。深度以 `32FC1` 米制数据经 zlib 无损压缩传输。原示例的 JPEG 链路不能用于深度避障。
 
@@ -60,7 +67,9 @@ export PYTHONPATH="/home/zlz/DiffLab:/home/zlz/DiffLab/extensions/diff.lab:/home
 
 与成功案例相同，底层角速度控制器每个物理步更新：`decimation=1`，保留原避障场景 `sim.dt=0.01 s`，深度更新周期仍为 `0.03 s`。原训练配置 `decimation=3` 会让物理 CTBR 力矩保持过久，联调中在 MPC 接管前便发散。无穷/NaN 状态会停止该环境并保留为 `INCOMPLETE`。
 
-场景初始高度约 `1.2 m`，目标相对地形起点为 `(30, 0, 0)`。桥接输出只减去各环境地形原点的 XY 偏移，保留实际高度；控制器直接使用这一坐标系，空中初始化时不再追加起飞高度。
+场景从地面静止初始化：机体 root 高于地面 `0.03 m`，不再随机化初始高度、滚转、俯仰和速度，保留 XY 与偏航随机化。bfctrl 自动上升，起飞相对高度跟随 launch 的 `height`（默认 `1.2 m`）；桥接保留实际高度，MPC 接管后跟踪绝对高度 `height`，两者仅相差初始几厘米的地面余量。深度接收持续运行；检测到上升速度超过 `0.1 m/s` 后开始积累关键帧，避免静止等待阶段提前填满初始队列；空中初始化（高度已达到 `0.6 × height`）则直接开始。进入 TASK 时保留已有历史与 KV 缓存，队列不足 10 帧时继续等待预热。
+
+Depth2Cost 变体仅在起点半径 `0.3 m` 内、root 离地不超过 `0.15 m` 且机身保持直立时允许起飞前的地面支撑接触；达到离地高度、偏离起点或倾斜超过约 18° 后锁存启用原接触碰撞判据，后续落地也按碰撞处理。每轮 reset 清除该锁存。原始训练任务仍使用空中初始化和原碰撞判据。目标相对地形起点为 `(30, 0, 0)`；桥接输出只减去各环境地形原点的 XY 偏移。
 
 ## 运行评测
 
@@ -85,7 +94,7 @@ source /home/zlz/ros2_venv/bin/activate
 ros2 launch avoid_mpc mpc_obstacle_avoidance_isaac.launch.py num_envs:=1
 ```
 
-launch 可覆盖 `speed`（默认保留最新配置的 `8 m/s`）、`height`、`goal_x`、`mpc_params`、`ws_host`、`ws_port`。修改高度、目标或相机参数时需同步仿真场景，否则控制目标与评测目标不一致。Arena CLI 不转发 launch 参数，批量评测默认值由该 launch 决定。
+launch 可覆盖 `speed`（留空采用 `mpc_params` 中的值）、`task`、`height`、`goal_x`、`mpc_params`、`ws_host`、`ws_port`。修改高度、目标或相机参数时需同步仿真场景，否则控制目标与评测目标不一致。Arena CLI 不转发 launch 参数，批量评测默认值由该 launch 决定。
 
 批量评测可通过 `ISAAC_ARENA_WS_HOST` 和 `ISAAC_ARENA_WS_PORT` 指定仿真地址；例如 `ISAAC_ARENA_WS_PORT=9091 tools/run_isaac_arena.sh --no-tui --envs 2` 对应仿真端 `--num_envs 2 --ws-port 9091`。
 

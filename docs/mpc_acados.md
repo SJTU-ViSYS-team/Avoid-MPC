@@ -72,6 +72,38 @@ objective is finite; the fallback NaN is not evidence of a NaN network output.
 
 ## C++ API
 
+The published MPC acceleration command includes predicted rotor-drag
+compensation. After the final successful solve, `GetNextPredictedState()`
+provides `x_1 = [p_1, v_1, a_1]`, including when `mpc_N=1`. The controller
+transforms this state into the world frame and constructs a body-to-world
+rotation `R_1` with its Z axis along `a_1 + [0, 0, 9.81]` and heading from the
+outgoing yaw command. Let `v_b = R_1^T v_1`,
+`D = diag(rotor_drag_coefficients)`, and
+`Q = diag(rotor_drag_quadratic_coefficients)`. Physical drag acceleration is
+`-R_1 [D v_b + Q (v_b * abs(v_b))]`, so the published command is
+`u_0 + R_1 [D v_b + Q (v_b * abs(v_b))]`. The product `v_b * abs(v_b)` is
+componentwise and is evaluated in body coordinates before rotating back to
+the world frame, preserving the sign of each body-axis velocity.
+
+The linear coefficients are in inverse seconds; their fallback defaults are
+`[0.1, 0.1, 0.1]`. Quadratic coefficients are in inverse meters and default
+to zero if omitted. The base, latest, and B-spline DiffLab profiles explicitly
+set quadratic coefficients to `[0.01, 0.01, 0.04]`, matching the nominal DiffLab
+coefficients including its 4x vertical multiplier (without randomization).
+Each profile retains its configured linear coefficients. AirSim keeps both
+coefficient arrays zero. Set both arrays to zero to disable all compensation,
+or just the quadratic array to zero for linear-only compensation. All values
+must be finite and nonnegative. With equal linear coefficients, the linear
+term reduces to a scalar times `v_1`; the quadratic term still depends on
+attitude.
+
+This is output compensation, separate from the generation-time
+`use_drag_coefficient` dynamics option, and requires no solver regeneration.
+The solver's bounds still constrain `u_0`; the final compensated command is
+not clipped again. Slowdown fallback uses its existing feedback law. Online
+tau identification records the actual compensated command that was published.
+An undefined free-fall thrust attitude produces zero compensation.
+
 Include `include/AvoidMpcAcados.h`, link `libavoid_mpc_acados.so`, and create one
 solver handle per control thread. The input layout intentionally matches the
 legacy CasADi solver parameter vector.

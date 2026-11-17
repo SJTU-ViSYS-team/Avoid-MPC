@@ -192,3 +192,34 @@ TEST(AcadosMpcAdapter, RuntimeDtAlsoChangesPredictedStateObjective) {
         EXPECT_NEAR(objective, expectedX * expectedX + expectedUx * expectedUx, 1e-9);
     }
 }
+
+TEST(AcadosMpcAdapter, NextPredictionUsesX1IncludingSingleStepHorizon) {
+    for (const int n : {1, 30}) {
+        constexpr double dt = .033;
+        AcadosMpc mpc(n, dt, AVOID_MPC_ACADOS_TEST_LIBRARY);
+        EXPECT_TRUE(mpc.GetNextPredictedState().empty());
+        std::vector<double> weights(22, 0.0);
+        weights[18] = weights[19] = weights[20] = 1.0;
+        mpc.SetupWeights(weights);
+        mpc.SetupTau({6.0, 6.0, 12.0});
+        mpc.SetDroneAccelLimits(9.81, 9.81, 0.0);
+        std::vector<double> parameters(kNx + n * (kNx + kCoeffDim) + kNx, 0.0);
+        parameters[3] = 2.0;
+        parameters[6] = 1.0;
+        std::vector<double> control;
+        std::vector<std::vector<double>> trajectory;
+        ASSERT_TRUE(std::isfinite(mpc.Solve(parameters, control, trajectory)));
+        const auto next = mpc.GetNextPredictedState();
+        ASSERT_EQ(next.size(), 9U);
+        EXPECT_NEAR(next[6], std::exp(-6.0 * dt), 1e-8);
+        EXPECT_NEAR(next[3], 2.0 + (1.0 - std::exp(-6.0 * dt)) / 6.0, 1e-8);
+        EXPECT_NE(next[6], trajectory[0][6]);
+        if (n > 1) {
+            for (int axis = 0; axis < kNx; ++axis) {
+                EXPECT_DOUBLE_EQ(next[axis], trajectory[1][axis]);
+            }
+        }
+        EXPECT_THROW(mpc.Solve({}, control, trajectory), std::invalid_argument);
+        EXPECT_TRUE(mpc.GetNextPredictedState().empty());
+    }
+}

@@ -1,9 +1,14 @@
 avoid_mpc:
   ros__parameters:
+    con_dt: 0.02 # Control timer period (s).
     mpc_N: 30 # Prediction steps; horizon duration = mpc_N * mpc_dt.
     mpc_dt: 0.033
     mpc_max_iter: 1
     use_drag_coefficient: 0
+    # Body-axis linear D (1/s) and quadratic Q (1/m), with v_b = R(a_1)^T v_1.
+    # Publish u + R(a_1) [D v_b + Q (v_b * abs(v_b))]; set both arrays to zero to disable.
+    rotor_drag_coefficients: [0.1, 0.1, 0.1]
+    rotor_drag_quadratic_coefficients: [0.01, 0.01, 0.04]
 
     goal_p_x: 50.0
     goal_p_y: 50.0

@@ -47,8 +47,8 @@ private:
     inline void InitCircleState();
     inline void GetInitPath();
     void SetupMPC();
-    void TrajectoryCallback(trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr msg);
-    bool SampleTrajectory(double time);
+    void ReferenceCallback(trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr msg);
+    bool UpdateReference(double time);
     void SetupROS();
     void OdomCallback(const nav_msgs::msg::Odometry::SharedPtr msg);
     void IMUCallback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
@@ -66,7 +66,8 @@ private:
     void GetCurStateQuad(double curTime);
 
     void Step();
-    void PubCmd(std::vector<double> &u);
+    void PubCmd(const std::vector<double> &u,
+                const std::vector<double> &nextPredictedState);
     void PubSlowDownCmd();
     double UpdateVelocityYaw(const Eigen::Vector3d &velocity);
     void UpdateOnlineTau(double curTime);
@@ -142,6 +143,7 @@ private:
         std::vector<float> sceneKeys;
         std::vector<float> sceneValues;
         Eigen::Matrix4d sceneTwb = Eigen::Matrix4d::Identity();
+        Eigen::Matrix4d referenceTwb = Eigen::Matrix4d::Identity();
         rclcpp::Time stamp;
     };
 
@@ -156,13 +158,16 @@ private:
     std::vector<double> mStateGlobalGoal;
 
     std::vector<std::vector<double>> mRefPath;
-    trajectory_msgs::msg::MultiDOFJointTrajectory::ConstSharedPtr mTrajectory;
-    rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr mSubTrajectory;
+    std::vector<std::vector<double>> mExternalReference;
+    double mReferenceTime = -1.0;
+    double mReferenceTimeout = 0.5;
+    rclcpp::Subscription<trajectory_msgs::msg::MultiDOFJointTrajectory>::SharedPtr mSubReference;
     std::shared_ptr<const DepthFeatureFrame> mLatestDepthFrame;
     std::thread mDepthEncoderThread;
     std::mutex mDepthEncoderMutex;
     std::condition_variable mDepthEncoderCondition;
     std::optional<PendingDepthFrame> mPendingDepthFrame;
+    bool mDepthCaptureStarted = false;
     bool mStopDepthEncoder = false;
     std::uint64_t mDepthEncoderGeneration = 0;
     std::mutex mStateMutex;

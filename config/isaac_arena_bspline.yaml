@@ -1,0 +1,14 @@
+task_name: obstacle_tracking
+workspace_path: /home/zlz/avoid-mpc-ws
+package_name: avoid_mpc
+launch_file: mpc_bspline_isaac.launch.py
+num_envs: 1
+test_count: 3
+timeout: 150.0
+seeds: [42, 43, 44]
+record_data: true
+launch_args:
+  ws_port: '9090'
+task_params:
+  goal_tolerance_m: 0.5
+  tracking_tolerance_m: 0.5

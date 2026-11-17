@@ -19,6 +19,11 @@ public:
         const Eigen::Vector3d &worldVector) const;
     Eigen::Vector3d HorizonToWorldVector(
         const Eigen::Vector3d &horizonVector) const;
+    // Re-express batches of [upper-triangular Q(6x6), g(6), B] in this horizon.
+    // Position variables are errors from each waypoint, so frame origins
+    // cancel; both position errors and absolute velocities are rotated.
+    std::vector<double> WorldToHorizonCostCoefficients(
+        const std::vector<double> &worldCoefficients) const;
 
 private:
     Eigen::Vector3d mOrigin;

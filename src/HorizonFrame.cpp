@@ -1,5 +1,7 @@
 #include "HorizonFrame.h"
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace {
@@ -88,4 +90,44 @@ Eigen::Vector3d HorizonFrame::WorldToHorizonVector(
 Eigen::Vector3d HorizonFrame::HorizonToWorldVector(
     const Eigen::Vector3d &horizonVector) const {
     return mRotation * horizonVector;
+}
+
+std::vector<double> HorizonFrame::WorldToHorizonCostCoefficients(
+    const std::vector<double> &worldCoefficients) const {
+    constexpr std::size_t kDimension = 6;
+    constexpr std::size_t kQuadraticCount = 21;
+    constexpr std::size_t kCoefficientCount = 28;
+    if (worldCoefficients.empty() || worldCoefficients.size() % kCoefficientCount != 0 ||
+        !std::all_of(worldCoefficients.begin(), worldCoefficients.end(),
+                     [](double value) { return std::isfinite(value); })) {
+        throw std::invalid_argument("cost coefficients must contain finite 28-value polynomials");
+    }
+    Eigen::Matrix<double, 6, 6> horizonToWorld = Eigen::Matrix<double, 6, 6>::Zero();
+    horizonToWorld.block<3, 3>(0, 0) = mRotation;
+    horizonToWorld.block<3, 3>(3, 3) = mRotation;
+    auto result = worldCoefficients;
+    for (std::size_t offset = 0; offset < result.size(); offset += kCoefficientCount) {
+        Eigen::Matrix<double, 6, 6> worldQ;
+        Eigen::Matrix<double, 6, 1> worldG;
+        std::size_t index = 0;
+        for (std::size_t row = 0; row < kDimension; ++row) {
+            for (std::size_t col = row; col < kDimension; ++col) {
+                worldQ(row, col) = worldQ(col, row) = worldCoefficients[offset + index++];
+            }
+            worldG(row) = worldCoefficients[offset + kQuadraticCount + row];
+        }
+        const Eigen::Matrix<double, 6, 6> horizonQ =
+            horizonToWorld.transpose() * worldQ * horizonToWorld;
+        const Eigen::Matrix<double, 6, 1> horizonG = horizonToWorld.transpose() * worldG;
+        index = 0;
+        for (std::size_t row = 0; row < kDimension; ++row) {
+            for (std::size_t col = row; col < kDimension; ++col) {
+                result[offset + index++] = horizonQ(row, col);
+            }
+            result[offset + kQuadraticCount + row] = horizonG(row);
+        }
+        // The position error's centre is transformed along with the waypoint;
+        // translating the planning origin does not introduce extra g/B terms.
+    }
+    return result;
 }

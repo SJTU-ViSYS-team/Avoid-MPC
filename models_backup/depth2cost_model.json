@@ -1,0 +1,267 @@
+{
+  "cacheable_frame_encoder": {
+    "attention_scope": "history_bidirectional; current attends cached history plus current",
+    "cache_invariant": "per-layer history_kv_independent_of_current_frame",
+    "cost_query_inputs": [
+      "scene_keys",
+      "scene_values",
+      "waypoint"
+    ],
+    "current_file": "depth2cost_current_encoder.onnx",
+    "current_frame_context_shape": [
+      "batch",
+      1,
+      7
+    ],
+    "current_input_names": [
+      "raw_depth",
+      "frame_context",
+      "history_keys",
+      "history_values"
+    ],
+    "current_kv_shape": [
+      "batch",
+      "current_tokens_per_frame",
+      96
+    ],
+    "current_output_names": [
+      "scene_keys",
+      "scene_values"
+    ],
+    "current_raw_depth_shape": [
+      "batch",
+      1,
+      1,
+      48,
+      64
+    ],
+    "feature_dim": 96,
+    "frame_context": [
+      "body_rotation_column_2_x",
+      "body_rotation_column_2_y",
+      "body_rotation_column_2_z",
+      "relative_position_to_reference_keyframe_x",
+      "relative_position_to_reference_keyframe_y",
+      "relative_position_to_reference_keyframe_z",
+      "world_yaw_radians"
+    ],
+    "history_file": "depth2cost_history_encoder.onnx",
+    "history_frame_context_shape": [
+      "batch",
+      4,
+      7
+    ],
+    "history_input_names": [
+      "raw_depth",
+      "frame_context"
+    ],
+    "history_kv_shape": [
+      "batch",
+      "transformer_layers",
+      "4*tokens_per_frame",
+      96
+    ],
+    "history_output_names": [
+      "history_keys",
+      "history_values"
+    ],
+    "history_raw_depth_shape": [
+      "batch",
+      4,
+      1,
+      48,
+      64
+    ],
+    "interface": "split_history_cache_current_query_vit_encoder",
+    "query_layout": "shared_scene_kv_v1",
+    "query_scene_kv_shape": [
+      1,
+      "current_tokens_per_frame",
+      96
+    ],
+    "query_waypoint_shape": [
+      "queries",
+      8
+    ],
+    "reference_depth_encoded": false,
+    "used_by": "cost_query"
+  },
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run22/model_final.pth",
+  "coefficient_dim": 28,
+  "coordinate_mode": "capture_frame",
+  "cost_polynomial": {
+    "B": "one_quarter_g_transpose_Q_inverse_g_plus_b_squared",
+    "Q": "q_transpose_q_plus_diagonal_regularizer",
+    "Q_diagonal_regularizer": [
+      0.1,
+      0.1,
+      0.1,
+      0.001,
+      0.1,
+      0.1
+    ],
+    "Q_regularizer_order": [
+      "px",
+      "py",
+      "pz",
+      "vx",
+      "vy",
+      "vz"
+    ],
+    "deployment_scaling": "multiply_reconstructed_Q_g_B_by_actual_max_speed",
+    "linear_term": "g_transpose_x",
+    "mpc_form": "x_transpose_Q_x_plus_g_transpose_x_plus_B",
+    "network_output": "upper_triangular_q_then_linear_g_then_b",
+    "network_output_name": "cost_factors",
+    "network_output_names": [
+      "q_px_px",
+      "q_px_py",
+      "q_px_pz",
+      "q_px_vx",
+      "q_px_vy",
+      "q_px_vz",
+      "q_py_py",
+      "q_py_pz",
+      "q_py_vx",
+      "q_py_vy",
+      "q_py_vz",
+      "q_pz_pz",
+      "q_pz_vx",
+      "q_pz_vy",
+      "q_pz_vz",
+      "q_vx_vx",
+      "q_vx_vy",
+      "q_vx_vz",
+      "q_vy_vy",
+      "q_vy_vz",
+      "q_vz_vz",
+      "g_px",
+      "g_py",
+      "g_pz",
+      "g_vx",
+      "g_vy",
+      "g_vz",
+      "b"
+    ],
+    "physical_cost": "max_speed_times_network_polynomial",
+    "position_center": "conditioning_waypoint",
+    "position_variables": [
+      "horizon_position_minus_conditioning_waypoint_x",
+      "horizon_position_minus_conditioning_waypoint_y",
+      "horizon_position_minus_conditioning_waypoint_z"
+    ],
+    "training_targets": "teacher_cost_and_gradients_divided_by_actual_max_speed",
+    "velocity_variables": [
+      "horizon_velocity_x",
+      "horizon_velocity_y",
+      "horizon_velocity_z"
+    ]
+  },
+  "depth_preprocessing": {
+    "clamp": [
+      0.1,
+      24.0
+    ],
+    "input_name": "raw_depth",
+    "input_shape": [
+      1,
+      "frames",
+      1,
+      48,
+      64
+    ],
+    "input_units": "meters",
+    "invalid_depth_replacement": 24.0,
+    "inverse_depth_offset": -0.6,
+    "inverse_depth_scale": 3.0,
+    "max_pool_kernel": [
+      2,
+      2
+    ],
+    "network_input_shape": [
+      1,
+      1,
+      24,
+      32
+    ],
+    "resize": null,
+    "training_render_shape": [
+      1,
+      "frames",
+      1,
+      48,
+      64
+    ]
+  },
+  "exported_at": "2026-10-19T10:44:50.056709+00:00",
+  "files": {
+    "depth2cost_current_encoder.onnx": "84e176eb91ccae1c097eff29a15f9e6bd4608185689737212b0f6606e64bb295",
+    "depth2cost_history_encoder.onnx": "a2c91f1015358dedc3cb1af8ef203ed7f232dc17fbb3847bcf4d3da43f747d29",
+    "depth2cost_mlp.onnx": "84d6026dc7251cf7736bdb793b79a16cd80119399d03a922588befc0a2302458"
+  },
+  "max_speed_input": {
+    "deployment_max_speed_parameter": "speed",
+    "deployment_speed_mtp_parameter": "depth_cost_speed_mtp",
+    "normalization": "clamp(max_speed / (6.0 * speed_mtp), 0, 1)",
+    "randomization_upper_bound_multiplier": 6.0
+  },
+  "temporal_window": {
+    "blank_patch_border": 1,
+    "cached_kv_frame_indices": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "current_frame_index": 5,
+    "current_patch_grid": [
+      8,
+      10
+    ],
+    "current_tokens_per_frame": 80,
+    "deployment_overlap_threshold": 0.85,
+    "deployment_sampling": "latest_keyframe_fov_overlap",
+    "deployment_sequence": [
+      "four_historical_keyframes",
+      "newest_reference_keyframe_pose_only",
+      "current_frame"
+    ],
+    "deployment_startup": "repeat_current_frame",
+    "encoder_execution": {
+      "current": "every_processed_frame",
+      "history": "only_on_keyframe_insertion"
+    },
+    "history_frame_indices": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "history_patch_grid": [
+      8,
+      10
+    ],
+    "image_patch_grid": [
+      6,
+      8
+    ],
+    "query_output_frame_indices": [
+      5
+    ],
+    "reference_frame_index": 4,
+    "size": 6,
+    "spatial_position_encoding": "one_shared_learned_8x10_table_for_all_frames_and_tokens",
+    "tokens_per_frame": 80,
+    "training_sampling": "six_random_chronological_frames"
+  },
+  "waypoint_input": [
+    "horizon_waypoint_x",
+    "horizon_waypoint_y",
+    "horizon_waypoint_z",
+    "horizon_waypoint_velocity_x",
+    "horizon_waypoint_velocity_y",
+    "horizon_waypoint_velocity_z",
+    "collision_rq",
+    "normalized_max_speed"
+  ]
+}

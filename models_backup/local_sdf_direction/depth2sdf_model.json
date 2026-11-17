@@ -1,0 +1,121 @@
+{
+  "checkpoint": "/home/zlz/depth2cost/exps/local_sdf_direction/run33/model_final.pth",
+  "coefficient_order": [
+    "s_a2x",
+    "s_a1x",
+    "s_a2y",
+    "s_a1y",
+    "s_a2z",
+    "s_a1z",
+    "s_axy",
+    "s_axz",
+    "s_ayz",
+    "s_b",
+    "dx_a2x",
+    "dx_a1x",
+    "dx_a2y",
+    "dx_a1y",
+    "dx_a2z",
+    "dx_a1z",
+    "dx_axy",
+    "dx_axz",
+    "dx_ayz",
+    "dx_b",
+    "dy_a2x",
+    "dy_a1x",
+    "dy_a2y",
+    "dy_a1y",
+    "dy_a2z",
+    "dy_a1z",
+    "dy_axy",
+    "dy_axz",
+    "dy_ayz",
+    "dy_b",
+    "dz_a2x",
+    "dz_a1x",
+    "dz_a2y",
+    "dz_a1y",
+    "dz_a2z",
+    "dz_a1z",
+    "dz_axy",
+    "dz_axz",
+    "dz_ayz",
+    "dz_b"
+  ],
+  "coordinate_frame": "yaw_only_horizon",
+  "deployment_clearance_handling": "The network does not take drone_radius/collision radius as input. Deployment/test code converts geometry SDF coefficients to clearance SDF by subtracting the current clearance radius from s_b.",
+  "depth_preprocessing": {
+    "clamp": [
+      0.3,
+      24.0
+    ],
+    "input_name": "raw_depth",
+    "input_shape": [
+      1,
+      1,
+      480,
+      640
+    ],
+    "input_units": "meters",
+    "invalid_depth_replacement": 24.0,
+    "inverse_depth_offset": -0.6,
+    "inverse_depth_scale": 3.0,
+    "max_pool_kernel": [
+      10,
+      10
+    ],
+    "network_input_shape": [
+      1,
+      1,
+      48,
+      64
+    ]
+  },
+  "direction_definition": "normalized_direction_to_nearest_obstacle_surface",
+  "exported_at": "2026-08-26T04:04:59.719931+00:00",
+  "fields": [
+    "s",
+    "dx",
+    "dy",
+    "dz"
+  ],
+  "files": {
+    "depth2sdf_adjustment_mlp.onnx": "dead48fa3671ef7d85fd12f0b8e158801417e8e2b2a09a00d1aebe4bf9575d5c",
+    "depth2sdf_cnn.onnx": "1274b794bddd91e4d9e57ebe7c9ebf09577151bb38961fcd5bb6eeb76f809b6d",
+    "depth2sdf_mlp.onnx": "b7d7d39bf297a1627358ff3af91163080f5313a6b694507cdaaee026de491322"
+  },
+  "local_polynomial_origin": "queried_waypoint",
+  "model_type": "local_clearance_sdf_and_nearest_obstacle_direction",
+  "polynomial_basis": [
+    "a2x",
+    "a1x",
+    "a2y",
+    "a1y",
+    "a2z",
+    "a1z",
+    "axy",
+    "axz",
+    "ayz",
+    "b"
+  ],
+  "sdf_aggregation": {
+    "selection": "minimum_geometry_signed_distance",
+    "top_k": 1
+  },
+  "sdf_definition": "nearest_obstacle_geometry_signed_distance",
+  "sdf_sign": "positive_free_negative_collision",
+  "waypoint_adjustment": {
+    "deployment_stage": true,
+    "exported_onnx": true,
+    "notes": "Training optimizes the adjustment head independently from the SDF coefficient head. Coefficients are supervised at the original queried waypoint; deployment/test may first adjust the reference and then query coefficients at the adjusted waypoint.",
+    "trained_by_default": true
+  },
+  "waypoint_inputs": [
+    "wp_horizon_x",
+    "wp_horizon_y",
+    "wp_horizon_z",
+    "body_z_axis_x",
+    "body_z_axis_y",
+    "body_z_axis_z"
+  ]
+}

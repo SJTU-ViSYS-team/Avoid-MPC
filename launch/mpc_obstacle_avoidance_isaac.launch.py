@@ -1,6 +1,7 @@
 """Isaac Arena launch: one MPC/controller pair per simulator environment."""
 
 import os
+import shlex
 from pathlib import Path
 
 import yaml
@@ -25,15 +26,16 @@ def launch_setup(context):
         ctrl = yaml.safe_load(stream)["bfctrl"]["ros__parameters"]
     # The evaluation bridge publishes an ENU frame with each terrain's XY origin
     # removed. Both controllers must consume that same frame (including height).
-    # DiffLab resets in flight at 1.2 m; enter hover without an extra ascent.
-    ctrl.update(use_global_odom=True, auto_takeoff_height=0.0)
+    # DiffLab resets on the ground. Let bfctrl finish its automatic ascent
+    # before MPC takes over, using the requested flight height for both.
+    ctrl.update(use_global_odom=True, auto_takeoff_height=float(value("height")))
     history_encoder = share / "models/depth2cost_history_encoder.onnx"
     current_encoder = share / "models/depth2cost_current_encoder.onnx"
     use_cacheable_encoder = history_encoder.is_file() and current_encoder.is_file()
     mpc.update(
-        task="forward", height=float(value("height")),
+        task=value("task"), height=float(value("height")),
         goal_x=float(value("goal_x")), 
-        con_dt=0.033, visualize=False, only_trust_vel=False,
+        visualize=False, only_trust_vel=False,
         mpc_so=str(
             share
             / "so/acados_mpc_collision_cost_v1/libavoid_mpc_acados.so"
@@ -48,6 +50,10 @@ def launch_setup(context):
         ),
         depth_cost_mlp_onnx=str(share / "models/depth2cost_mlp.onnx"),
     )
+    if value("speed"):
+        mpc["speed"] = float(value("speed"))
+    if value("collision_cost_weight"):
+        mpc["collision_cost_weight"] = float(value("collision_cost_weight"))
     required_model_paths = [
         "mpc_so",
         "depth_cost_encoder_onnx",
@@ -60,6 +66,7 @@ def launch_setup(context):
             raise FileNotFoundError(mpc[key])
     nodes = [Node(
         package="avoid_mpc", executable="isaac_arena_bridge.py",
+        prefix=[shlex.quote(value("bridge_python"))],
         name="arena_bridge", output="screen", parameters=[{
             "ws_host": value("ws_host"), "ws_port": int(value("ws_port")),
             "expected_num_envs": num_envs,
@@ -91,6 +98,7 @@ def launch_setup(context):
                      ("/depth", f"{prefix}/depth"),
                      ("/global_goal", f"{prefix}/global_goal"),
                      ("/Path", f"{prefix}/mpc_path"),
+                     ("/mpc/reference", f"{prefix}/mpc/reference"),
                      ("/avoid_mpc/tau_fit/status", f"{prefix}/tau_fit/status"),
                  ]),
         ]
@@ -106,8 +114,11 @@ def generate_launch_description():
         "ws_port": os.environ.get("ISAAC_ARENA_WS_PORT", "9090"),
         # Keep the controller target beyond the x=30 m evaluation plane so
         # terminal braking cannot settle just before the success boundary.
-        "height": "1.2", "goal_x": "31.0", "speed": "12.0",
+        "height": "1.2", "goal_x": "31.0", "speed": "",
+        "task": "forward",
+        "collision_cost_weight": "",
         "mpc_params": os.path.join(share, "config/mpc_parameters_latest.yaml"),
+        "bridge_python": "/home/zlz/ros2_venv/bin/python3",
     }
     return LaunchDescription([
         *[DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()],

@@ -28,7 +28,7 @@ def main():
         from isaaclab.utils import math as math_utils
         from isaaclab_tasks.utils import parse_env_cfg
         from diff.lab_tasks.tasks.obstacle_avoidance.depth2cost_camera_env import (
-            TASK_ID,
+            TASK_ID, GROUND_START_HEIGHT,
         )
         import diff.lab_tasks.tasks.obstacle_avoidance.mdp as obstacle_mdp
 
@@ -36,8 +36,14 @@ def main():
         cfg = parse_env_cfg(task, device=args.device, num_envs=1)
         base = parse_env_cfg("DiffLab-Quadcopter-CTBR-Obstacle-Avoidance-v0",
                              device=args.device, num_envs=1)
-        for name in ("actions", "events", "sim", "terminations", "commands"):
+        for name in ("actions", "sim", "commands"):
             assert getattr(cfg, name).to_dict() == getattr(base, name).to_dict(), name
+        expected_events = copy.deepcopy(base.events)
+        expected_events.reset_base = copy.deepcopy(cfg.events.reset_base)
+        assert cfg.events.to_dict() == expected_events.to_dict()
+        expected_terminations = copy.deepcopy(base.terminations)
+        expected_terminations.collision.func = obstacle_mdp.GroundTakeoffCollision
+        assert cfg.terminations.to_dict() == expected_terminations.to_dict()
         assert cfg.scene.robot.to_dict() == base.scene.robot.to_dict()
         assert cfg.decimation == base.decimation
         assert (base.scene.front_camera.pattern_cfg.width,
@@ -59,6 +65,8 @@ def main():
             selected_tiles.append(tile)
             origin = terrain.env_origins[0]
             position_offset = env.scene["robot"].data.root_pos_w[0] - origin
+            flight_height = cfg.scene.terrain.terrain_generator.sub_terrains["obstacle_field"].flight_height
+            position_offset[2] += flight_height - GROUND_START_HEIGHT
             assert torch.all(position_offset.abs() <= torch.tensor(
                 [0.151, 0.151, 0.101], device=env.device)), position_offset
             expected_goal = origin + torch.tensor(

@@ -15,6 +15,7 @@ find_package(rclcpp REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
@@ -84,13 +85,23 @@ install(DIRECTORY config launch so models
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_mpc_blockage_recovery test/test_mpc_blockage_recovery.cpp)
-  ament_add_gtest(test_timed_trajectory test/test_timed_trajectory.cpp)
-  ament_target_dependencies(test_timed_trajectory rclcpp trajectory_msgs)
+  ament_add_gtest(test_mpc_reference test/test_mpc_reference.cpp)
+  ament_target_dependencies(test_mpc_reference rclcpp trajectory_msgs)
+  ament_add_gtest(test_mpc_terminal_reference test/test_mpc_terminal_reference.cpp)
+  ament_add_test(test_bspline_launch
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/test/test_bspline_launch.py"
+      "${PROJECT_SOURCE_DIR}/launch/mpc_bspline_isaac.launch.py"
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 20)
+  ament_add_test(test_arena_bspline_config
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/test/test_arena_bspline_config.py"
+      "${PROJECT_SOURCE_DIR}/tools/arena_bspline_config.py"
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 20)
   ament_add_gtest(test_parameter_manager
     test/test_parameter_manager.cpp
     src/ParameterManager.cpp
   )
   ament_target_dependencies(test_parameter_manager rclcpp)
+  ament_add_gtest(test_rotor_drag_compensation test/test_rotor_drag_compensation.cpp)
   target_compile_definitions(test_parameter_manager PRIVATE
     AVOID_MPC_TEST_CONFIG="${PROJECT_SOURCE_DIR}/config/mpc_parameters.yaml"
   )
@@ -100,6 +111,9 @@ if(BUILD_TESTING)
     TIMEOUT 30
     ENV ROS_DOMAIN_ID=48
   )
+  ament_add_test(test_isaac_takeoff_launch
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/test/test_isaac_takeoff_launch.py"
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 20)
   ament_add_gtest(test_online_tau_estimator
     test/test_online_tau_estimator.cpp
     src/OnlineTauEstimator.cpp
@@ -154,6 +168,7 @@ if(BUILD_TESTING)
   target_compile_definitions(test_depth_cost_inference PRIVATE
     AVOID_MPC_MODEL_DIR="${PROJECT_SOURCE_DIR}/models"
   )
+
 
   ament_add_gtest(test_keyframe_manager
     test/test_keyframe_manager.cpp

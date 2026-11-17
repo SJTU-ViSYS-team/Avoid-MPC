@@ -20,6 +20,11 @@ def generate_launch_description():
         [
             DeclareLaunchArgument("mpc_so", default_value=default_mpc_so),
             DeclareLaunchArgument(
+                "mpc_params", default_value=PathJoinSubstitution(
+                    [avoid_share, "config", "mpc_parameters_latest.yaml"]
+                ),
+            ),
+            DeclareLaunchArgument(
                 "depth_cost_encoder_onnx",
                 default_value=model("depth2cost_history_encoder.onnx"),
             ),
@@ -37,6 +42,7 @@ def generate_launch_description():
                     name: LaunchConfiguration(name)
                     for name in (
                         "mpc_so",
+                        "mpc_params",
                         "depth_cost_encoder_onnx",
                         "depth_cost_current_encoder_onnx",
                         "depth_cost_mlp_onnx",

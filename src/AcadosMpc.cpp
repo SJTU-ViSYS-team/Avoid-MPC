@@ -77,6 +77,7 @@ struct AcadosMpc::Impl {
     std::vector<double> gains;
     std::vector<double> stateGuess;
     std::vector<double> controlGuess;
+    std::vector<double> nextPredictedState;
     double predictedPositionDelta = std::numeric_limits<double>::quiet_NaN();
 };
 
@@ -226,6 +227,7 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
                         bool faster) {
     (void)faster;
     mImpl->predictedPositionDelta = std::numeric_limits<double>::quiet_NaN();
+    mImpl->nextPredictedState.clear();
     const int expectedReferenceSize =
         kStateDim + mImpl->horizon * kStateDim +
         mImpl->horizon * kCoeffDim + kStateDim;
@@ -276,6 +278,8 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
         mImpl->stateGuess[lastOffset + 2] - mImpl->stateGuess[2]);
 
     u = std::move(firstControl);
+    mImpl->nextPredictedState.assign(mImpl->stateGuess.begin() + kStateDim,
+                                    mImpl->stateGuess.begin() + 2 * kStateDim);
     x0Array.assign(static_cast<std::size_t>(mImpl->horizon),
                    std::vector<double>(kStateDim + kControlDim, 0.0));
     for (int stage = 0; stage < mImpl->horizon; ++stage) {
@@ -289,4 +293,8 @@ double AcadosMpc::Solve(const std::vector<double> &vecRefStates,
 
 double AcadosMpc::GetPredictedPositionDelta() const {
     return mImpl->predictedPositionDelta;
+}
+
+const std::vector<double> &AcadosMpc::GetNextPredictedState() const {
+    return mImpl->nextPredictedState;
 }

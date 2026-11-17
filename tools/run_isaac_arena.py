@@ -11,13 +11,23 @@ from pathlib import Path
 import rclpy
 from isaac_arena.cli.main import _resolve_config
 from isaac_arena.cli.session import sys_ros_args
+from isaac_arena.cli.tui import auto_save_config
 from isaac_arena.manager.test_manager import TestManager
+from arena_bspline_config import prepare_arena_config
 
 
 def main():
     config = _resolve_config()
     if config is None:
         return 2
+    corrections = prepare_arena_config(config)
+    for message in corrections:
+        print(message, flush=True)
+    if corrections:
+        auto_save_config(config)
+    result_directory = Path(config.save_path())
+    result_directory.mkdir(parents=True, exist_ok=True)
+    config.save_yaml(str(result_directory / "effective_config.yaml"))
     rclpy.init(args=sys_ros_args())
     manager = TestManager.from_config(config)
     worker = threading.Thread(target=manager.run_all_tests)

@@ -28,6 +28,9 @@ public:
         double aMaxZ;
         double aMaxXy;
 
+        Eigen::Vector3d rotorDragCoefficients;
+        Eigen::Vector3d rotorDragQuadraticCoefficients;
+
         double decay;
 
         bool useOdomEst;

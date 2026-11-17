@@ -1,0 +1,7 @@
+bfctrl:
+  ros__parameters:
+    mass: 0.375
+    ctrl_freq_max: 50.0
+    use_global_odom: false
+    auto_takeoff_speed: 0.5
+    thrust_est_hover_percentage: 0.30

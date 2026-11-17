@@ -11,6 +11,25 @@ void ReadParam(const rclcpp::Node::SharedPtr &node, const std::string &name,
     }
     node->get_parameter(name, value);
 }
+
+Eigen::Vector3d ReadDragCoefficients(
+    const rclcpp::Node::SharedPtr &node, const std::string &name,
+    const std::vector<double> &defaultValues) {
+    std::vector<double> values;
+    ReadParam(node, name, values, defaultValues);
+    const std::string error = name + " must contain 3 finite nonnegative values";
+    if (values.size() != 3) {
+        throw std::invalid_argument(error);
+    }
+    Eigen::Vector3d result;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!std::isfinite(values[axis]) || values[axis] < 0.0) {
+            throw std::invalid_argument(error);
+        }
+        result[axis] = values[axis];
+    }
+    return result;
+}
 } // namespace
 
 ParameterManager::ParameterManager() : isInit(false) {
@@ -48,7 +67,10 @@ void ParameterManager::SetupConParam(
         !std::isfinite(con.N * con.dt)) {
         throw std::invalid_argument("mpc_N must be a positive integer and mpc_dt must be finite and positive");
     }
-    ReadParam(nodeHandle, "con_dt", con.conDt, 0.0);
+    ReadParam(nodeHandle, "con_dt", con.conDt, 0.02);
+    if (!std::isfinite(con.conDt) || con.conDt <= 0.0) {
+        throw std::invalid_argument("con_dt must be finite and positive");
+    }
     ReadParam(nodeHandle, "mpc_max_iter", con.maxIter, 0);
     const std::vector<std::string> weightsName = {
         "goal_p_x", "goal_p_y", "goal_p_z", "goal_v_x", "goal_v_y",
@@ -91,6 +113,11 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "a_min_z", con.aMinZ, 0.0);
     ReadParam(nodeHandle, "a_max_z", con.aMaxZ, 0.0);
     ReadParam(nodeHandle, "a_max_xy", con.aMaxXy, 0.0);
+
+    con.rotorDragCoefficients = ReadDragCoefficients(
+        nodeHandle, "rotor_drag_coefficients", {0.1, 0.1, 0.1});
+    con.rotorDragQuadraticCoefficients = ReadDragCoefficients(
+        nodeHandle, "rotor_drag_quadratic_coefficients", {0.0, 0.0, 0.0});
 
     ReadParam(nodeHandle, "decay", con.decay, 0.0);
 

@@ -31,6 +31,10 @@ public:
     // NaN before the first successful solve or after a failed solve.
     double GetPredictedPositionDelta() const;
 
+    // x_1 = [p, v, a] in the solver frame; a excludes gravity. Also available
+    // for N=1, whose packed trajectory contains only x_0. Empty after failure.
+    const std::vector<double> &GetNextPredictedState() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> mImpl;

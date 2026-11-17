@@ -1,6 +1,8 @@
 #include "DepthCostInference.h"
+#include "HorizonFrame.h"
 
 #include <Eigen/Cholesky>
+#include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -107,7 +109,7 @@ double EvaluateFactorCost(const std::vector<double> &factors,
         }
     }
     const Eigen::Matrix<double, 6, 1> regularizer =
-        (Eigen::Matrix<double, 6, 1>() << 0.1, 0.1, 0.1, 0.001, 0.1, 0.1)
+        (Eigen::Matrix<double, 6, 1>() << 0.1, 0.1, 0.1, 1e-4, 1e-4, 1e-4)
             .finished();
     Eigen::Matrix<double, 6, 1> g;
     for (std::size_t axis = 0; axis < 6; ++axis) {
@@ -305,6 +307,8 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     std::vector<float> firstKeys, firstValues, secondKeys, secondValues;
     Eigen::Matrix4d firstReference = Eigen::Matrix4d::Identity();
     Eigen::Matrix4d secondReference = Eigen::Matrix4d::Identity();
+    Eigen::Matrix4d firstPlanningReference = Eigen::Matrix4d::Identity();
+    Eigen::Matrix4d secondPlanningReference = Eigen::Matrix4d::Identity();
     const Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
     Eigen::Matrix4d currentPose = pose;
     currentPose(0, 3) = 0.05;
@@ -316,9 +320,9 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
         EXPECT_TRUE(firstValues.empty());
     }
     ASSERT_TRUE(inference.ExtractTemporalFeatures(
-        firstDepth, pose, firstKeys, firstValues, firstReference));
+        firstDepth, pose, firstKeys, firstValues, firstReference, &firstPlanningReference));
     ASSERT_TRUE(inference.ExtractTemporalFeatures(
-        secondDepth, currentPose, secondKeys, secondValues, secondReference));
+        secondDepth, currentPose, secondKeys, secondValues, secondReference, &secondPlanningReference));
 
     const auto kTokensPerFrame = OnnxCurrentTokenCount(path("depth2cost_current_encoder.onnx"));
     ASSERT_TRUE(kTokensPerFrame == 48 || kTokensPerFrame == 80);
@@ -330,6 +334,8 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
     ASSERT_EQ(secondValues.size(), kCurrentElements);
     EXPECT_TRUE(firstReference.isApprox(pose));
     EXPECT_TRUE(secondReference.isApprox(currentPose));
+    EXPECT_TRUE(firstPlanningReference.isApprox(pose));
+    EXPECT_TRUE(secondPlanningReference.isApprox(pose));
     EXPECT_FALSE(std::equal(firstKeys.begin(), firstKeys.end(),
                             secondKeys.begin()));
 
@@ -344,6 +350,17 @@ TEST(DepthCostInferenceTest, CacheableSplitEncoderReturnsCurrentFrameTokensOnly)
         std::vector<float>(incompatibleElements, 0.1F),
         std::vector<float>(incompatibleElements, 0.2F),
         firstReference, references, coefficients));
+
+    Eigen::Matrix4d nextPose = Eigen::Matrix4d::Identity();
+    nextPose(0, 3) = 60.;
+    nextPose.block<3, 3>(0, 0) = Eigen::AngleAxisd(.7, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    Eigen::Matrix4d nextScene, nextPlanningReference;
+    ASSERT_TRUE(inference.ExtractTemporalFeatures(
+        secondDepth, nextPose, secondKeys, secondValues, nextScene, &nextPlanningReference));
+    EXPECT_TRUE(nextPlanningReference.isApprox(nextPose));
+    // An already published KV snapshot retains its previous reference even
+    // after the queue advances to another pose and heading.
+    EXPECT_TRUE(secondPlanningReference.isApprox(pose));
 
     inference.ResetTemporalState();
     EXPECT_FALSE(inference.HasFullTemporalWindow());
@@ -483,17 +500,54 @@ TEST(DepthCostInferenceTest, NormalizesSpeedInputAndScalesReconstructedCost) {
             memory, values.data(), values.size(), kvShape.data(), kvShape.size());
         auto waypointTensor = Ort::Value::CreateTensor<float>(
             memory, waypoint.data(), waypoint.size(), waypointShape.data(), waypointShape.size());
-        Ort::Value inputs[] = {std::move(keyTensor), std::move(valueTensor), std::move(waypointTensor)};
+        Ort::Value inputs[] = {std::move(keyTensor), std::move(valueTensor),
+                              std::move(waypointTensor)};
         const char *inputNames[] = {"scene_keys", "scene_values", "waypoint"};
         const char *outputNames[] = {"cost_factors"};
-        auto output = mlp.Run(Ort::RunOptions{nullptr}, inputNames, inputs, 3, outputNames, 1);
+        auto output = mlp.Run(Ort::RunOptions{nullptr}, inputNames, inputs,
+                              mlp.GetInputCount(), outputNames, 1);
         const float *raw = output[0].GetTensorData<float>();
         const std::vector<double> factors(raw, raw + 28);
         const Eigen::Vector3d position(0.2, -0.1, 0.3), velocity(1.2, 0.2, -0.4);
-        const double expected = maxSpeed * EvaluateFactorCost(factors, position, velocity);
+        // Preserve the existing MPC runtime's additional speed weighting.
+        const double expected = maxSpeed * maxSpeed * EvaluateFactorCost(factors, position, velocity);
         EXPECT_NEAR(EvaluateCost(coefficients, position, velocity), expected,
                     1e-8 * std::max(1.0, std::abs(expected)));
     }
+}
+
+TEST(DepthCostInferenceTest, CostOnlyQueryPreservesReferencesAcrossPlanningFrames) {
+    const auto featureDim = OnnxOutputTokenDim(ModelPath("depth2cost_current_encoder.onnx"));
+    const auto tokens = OnnxCurrentTokenCount(ModelPath("depth2cost_current_encoder.onnx"));
+    ASSERT_GT(featureDim, 0);
+    ASSERT_GT(tokens, 0);
+    DepthCostInference inference;
+    ASSERT_TRUE(inference.Initialize(
+        ModelPath("depth2cost_history_encoder.onnx"), ModelPath("depth2cost_mlp.onnx"),
+        Eigen::Matrix4d::Identity(), 1., .75, 24., .85, 2., 2., .6,
+        static_cast<int>(featureDim), 1, ModelPath("depth2cost_current_encoder.onnx")));
+    const std::vector<float> keys(tokens * featureDim, .1F), values(tokens * featureDim, .2F);
+    const std::vector<std::vector<double>> references = {
+        {3., -.5, 1.2, 1., .1, .2, .3, .4, .5},
+        {4., 1., 1.5, .7, .2, -.1, .4, .1, .2}};
+    const auto original = references;
+    Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
+    pose.block<3, 3>(0, 0) = Eigen::AngleAxisd(.7, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    pose.block<3, 1>(0, 3) = Eigen::Vector3d(1., -2., .4);
+    Eigen::Matrix4d planningPose = Eigen::Matrix4d::Identity();
+    planningPose.block<3, 3>(0, 0) = Eigen::AngleAxisd(-.4, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    std::vector<double> world, planning;
+    std::vector<std::vector<double>> returnedReferences;
+    ASSERT_TRUE(inference.QueryWithFeature(keys, values, pose, references, world, true,
+                                           &returnedReferences));
+    EXPECT_EQ(returnedReferences, original);
+    ASSERT_TRUE(inference.QueryWithFeature(keys, values, pose, references, planning, false,
+                                           nullptr, &planningPose));
+    const auto expected = HorizonFrame(planningPose).WorldToHorizonCostCoefficients(world);
+    ASSERT_EQ(planning.size(), expected.size());
+    for (size_t i = 0; i < planning.size(); ++i)
+        EXPECT_NEAR(planning[i], expected[i], 1e-9 * std::max(1., std::abs(expected[i])));
+    EXPECT_EQ(references, original);
 }
 
 TEST(DepthCostInferenceTest, SamplesKeyframeAgesAcrossStartupAndQueueRollover) {
@@ -665,9 +719,55 @@ TEST(DepthCostInferenceTest, TransformsLocalCostPolynomialToWorldCoordinates) {
     const Eigen::Vector3d localVelocity =
         horizonRotation.transpose() * worldVelocity;
 
-    EXPECT_NEAR(maxSpeed * EvaluateFactorCost(localFactors, localPosition, localVelocity),
+    EXPECT_NEAR(maxSpeed * maxSpeed * EvaluateFactorCost(localFactors, localPosition, localVelocity),
                 EvaluateCost(worldCoefficients,
                              worldPosition - worldPositionCenter,
                              worldVelocity),
                 1e-10);
+}
+
+TEST(DepthCostInferenceTest, ZeroFactorsKeepSmallPositiveVelocityCurvature) {
+    const std::vector<double> factors(28, 0.0);
+    const Eigen::Matrix3d rotation =
+        Eigen::AngleAxisd(0.7, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    std::vector<double> coeff;
+    ASSERT_TRUE(DepthCostInference::TransformCostFactorsToFrame(
+        factors, rotation, coeff, 1.0));
+
+    Eigen::Matrix<double, 6, 6> Q;
+    std::size_t index = 0;
+    for (int row = 0; row < 6; ++row) {
+        for (int col = row; col < 6; ++col) {
+            Q(row, col) = Q(col, row) = coeff[index++];
+        }
+    }
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> eigen(Q);
+    ASSERT_EQ(eigen.info(), Eigen::Success);
+    EXPECT_GT(eigen.eigenvalues().minCoeff(), 0.0);
+    EXPECT_NEAR(eigen.eigenvalues().minCoeff(), 1e-4, 1e-12);
+    for (int axis = 0; axis < 3; ++axis) {
+        const Eigen::Vector3d velocity = 8.0 * Eigen::Vector3d::Unit(axis);
+        EXPECT_NEAR(EvaluateCost(coeff, Eigen::Vector3d::Zero(), velocity),
+                    0.0064, 1e-12);
+    }
+}
+
+TEST(DepthCostInferenceTest, DirectHorizonRotationMatchesWorldIntermediate) {
+    std::vector<double> factors(28);
+    for (size_t i = 0; i < factors.size(); ++i) factors[i] = .01 * (i + 1);
+    Eigen::Matrix4d live = Eigen::Matrix4d::Identity();
+    live.block<3, 3>(0, 0) = Eigen::AngleAxisd(.8, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    live.block<3, 1>(0, 3) = Eigen::Vector3d(3., -2., 1.);
+    for (double yaw : {-.4, .8, 1.57}) {
+        Eigen::Matrix4d reference = Eigen::Matrix4d::Identity();
+        reference.block<3, 3>(0, 0) = Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+        reference.block<3, 1>(0, 3) = Eigen::Vector3d(-4., 5., .5);
+        std::vector<double> world, direct;
+        ASSERT_TRUE(DepthCostInference::TransformCostFactorsToWorld(factors, live, world, 3.5));
+        const auto expected = HorizonFrame(reference).WorldToHorizonCostCoefficients(world);
+        const Eigen::Matrix3d rotation = DepthCostInference::MakeHorizonRotation(reference).transpose() *
+                                         DepthCostInference::MakeHorizonRotation(live);
+        ASSERT_TRUE(DepthCostInference::TransformCostFactorsToFrame(factors, rotation, direct, 3.5));
+        for (size_t i = 0; i < direct.size(); ++i) EXPECT_NEAR(direct[i], expected[i], 1e-12);
+    }
 }

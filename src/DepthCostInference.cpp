@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -23,7 +24,7 @@ constexpr size_t kQFactorDim = 21;
 constexpr size_t kLinearFactorDim = kStateCostDim;
 constexpr size_t kCoeffDim = kQFactorDim + kLinearFactorDim + 1;
 constexpr std::array<double, kStateCostDim> kQDiagonalRegularizer = {
-    0.1, 0.1, 0.1, 0.001, 0.1, 0.1};
+    0.1, 0.1, 0.1, 1e-4, 1e-4, 1e-4};
 constexpr size_t kTemporalContextDim = 7;
 // Keyframe ages count backwards from the newest keyframe insertion (age 0).
 // The encoder receives these four historical keyframes in chronological order,
@@ -51,6 +52,7 @@ struct DepthCostInference::Impl {
     std::size_t historyTokensPerFrame = 48;
     std::size_t currentTokensPerFrame = 48;
     bool ready = false;
+    bool sharedSceneKV = false;
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "depth_cost_inference"};
     Ort::SessionOptions sessionOptions;
@@ -107,6 +109,7 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                                     int intraOpThreads,
                                     const std::string &currentEncoderPath) {
     mImpl->ready = false;
+    mImpl->sharedSceneKV = false;
     mImpl->fovXHalfTan = fovXHalfTan;
     mImpl->speedScale = speedMtp * kMaxSpeedInputScaleMultiplier;
     mImpl->maxSpeed = maxSpeed;
@@ -274,18 +277,30 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
         }
         auto validateWaypointModel = [&](const Ort::Session &session,
                                          const char *modelName) -> bool {
-            if (session.GetInputCount() != 3) {
+            if (session.GetInputCount() != 3 || session.GetOutputCount() != 1) {
                 std::cerr << "[DepthCostInference] " << modelName
-                          << " must have inputs [scene_keys, scene_values, "
-                             "waypoint]."
+                          << " requires a cost-only graph with three inputs and one output."
                           << std::endl;
                 return false;
             }
+            Ort::AllocatorWithDefaultOptions contractAllocator;
+            const char *names[] = {"scene_keys", "scene_values", "waypoint"};
+            for (size_t i = 0; i < 3; ++i) {
+                if (std::string(session.GetInputNameAllocated(i, contractAllocator).get()) != names[i])
+                    return false;
+            }
+            if (std::string(session.GetOutputNameAllocated(0, contractAllocator).get()) != "cost_factors")
+                return false;
             const auto keyShape =
                 session.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
             const auto valueShape =
                 session.GetInputTypeInfo(1).GetTensorTypeAndShapeInfo().GetShape();
+            Ort::AllocatorWithDefaultOptions metadataAllocator;
+            const auto layout = session.GetModelMetadata().LookupCustomMetadataMapAllocated(
+                "depth2cost.query_layout", metadataAllocator);
+            mImpl->sharedSceneKV = layout && std::string(layout.get()) == "shared_scene_kv_v1";
             if (keyShape.size() != 3 || valueShape.size() != 3 ||
+                (mImpl->sharedSceneKV && (keyShape[0] != 1 || valueShape[0] != 1)) ||
                 (mImpl->currentEncoderSession &&
                  ((keyShape[1] >= 0 && keyShape[1] != static_cast<int64_t>(mImpl->currentTokensPerFrame)) ||
                   (valueShape[1] >= 0 && valueShape[1] != static_cast<int64_t>(mImpl->currentTokensPerFrame)))) ||
@@ -306,6 +321,14 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
                           << kWaypointDim << "." << std::endl;
                 return false;
             }
+            const auto factorType = session.GetOutputTypeInfo(0);
+            const auto factorInfo = factorType.GetTensorTypeAndShapeInfo();
+            const auto factorShape = factorInfo.GetShape();
+            if (factorShape.size() != 2 || factorShape[1] != static_cast<int64_t>(kCoeffDim) ||
+                factorInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+                std::cerr << "[DepthCostInference] expected FP32 cost_factors [batch,28]." << std::endl;
+                return false;
+            }
             return true;
         };
         if (!validateWaypointModel(*mImpl->mlpSession, "cost query ONNX")) {
@@ -318,7 +341,7 @@ bool DepthCostInference::Initialize(const std::string &encoderPath,
         mImpl->rawDepthSequence.resize(
             kTemporalWindowSize * kRawDepthCount);
         mImpl->ready = true;
-    } catch (const Ort::Exception &e) {
+    } catch (const std::exception &e) {
         std::cerr << "[DepthCostInference] ONNX Runtime init failed: " << e.what()
                   << std::endl;
         mImpl->ready = false;
@@ -339,7 +362,14 @@ bool DepthCostInference::TransformCostFactorsToWorld(
     const std::vector<double> &localFactors,
     const Eigen::Matrix4d &Twb,
     std::vector<double> &worldCoefficients, double maxSpeed) {
-    if (localFactors.size() != kCoeffDim || !Twb.allFinite()) {
+    if (!Twb.allFinite()) return false;
+    return TransformCostFactorsToFrame(localFactors, MakeHorizonRotation(Twb), worldCoefficients, maxSpeed);
+}
+
+bool DepthCostInference::TransformCostFactorsToFrame(
+    const std::vector<double> &localFactors, const Eigen::Matrix3d &localToOutput,
+    std::vector<double> &worldCoefficients, double maxSpeed) {
+    if (localFactors.size() != kCoeffDim || !localToOutput.allFinite()) {
         return false;
     }
 
@@ -372,11 +402,10 @@ bool DepthCostInference::TransformCostFactorsToWorld(
         return false;
     }
 
-    const Eigen::Matrix3d horizonRotation = MakeHorizonRotation(Twb);
     Eigen::Matrix<double, kStateCostDim, kStateCostDim> worldToLocal =
         Eigen::Matrix<double, kStateCostDim, kStateCostDim>::Identity();
-    worldToLocal.block<3, 3>(0, 0) = horizonRotation.transpose();
-    worldToLocal.block<3, 3>(3, 3) = horizonRotation.transpose();
+    worldToLocal.block<3, 3>(0, 0) = localToOutput.transpose();
+    worldToLocal.block<3, 3>(3, 3) = localToOutput.transpose();
 
     const Eigen::Matrix<double, kStateCostDim, kStateCostDim> worldQ =
         worldToLocal.transpose() * localQ * worldToLocal;
@@ -425,7 +454,7 @@ bool DepthCostInference::HasFullTemporalWindow() const {
 bool DepthCostInference::ExtractTemporalFeatures(
     const cv::Mat &depthImage, const Eigen::Matrix4d &Twb,
     std::vector<float> &sceneKeys, std::vector<float> &sceneValues,
-    Eigen::Matrix4d &sceneTwb) {
+    Eigen::Matrix4d &sceneTwb, Eigen::Matrix4d *referenceTwb) {
     std::lock_guard<std::mutex> lock(mImpl->encoderMutex);
     sceneKeys.clear();
     sceneValues.clear();
@@ -792,10 +821,11 @@ bool DepthCostInference::ExtractTemporalFeatures(
         sceneKeys = mImpl->encoderSceneKeys;
         sceneValues = mImpl->encoderSceneValues;
     }
-    // Waypoint inputs and cost factors are trained in the live current-frame
-    // horizon. Only the encoder's relative-position context uses the queued
-    // reference keyframe.
+    // The network query still uses its trained live-frame horizon. Publish the
+    // matching encoder reference pose separately for MPC planning, while the
+    // queue is locked, so newer keyframes cannot change an older KV snapshot.
     sceneTwb = Twb;
+    if (referenceTwb != nullptr) *referenceTwb = encoderReferenceTwb;
     return true;
 }
 
@@ -804,22 +834,33 @@ bool DepthCostInference::QueryWithFeature(
     const std::vector<float> &sceneValues,
     const Eigen::Matrix4d &Twb,
     const std::vector<std::vector<double>> &refPath,
-    std::vector<double> &coefficients, bool outputCostInWorldFrame) {
+    std::vector<double> &coefficients, bool outputCostInWorldFrame,
+    std::vector<std::vector<double>> *referencePath,
+    const Eigen::Matrix4d *outputHorizonTwb) {
     std::lock_guard<std::mutex> lock(mImpl->queryMutex);
     coefficients.clear();
     coefficients.resize(refPath.size() * kCoeffDim, 0.0);
+    if (referencePath != nullptr) referencePath->clear();
 
     const size_t sceneFeatureCount = sceneKeys.size();
     if (!mImpl->ready || sceneFeatureCount == 0 ||
         sceneFeatureCount != mImpl->currentTokensPerFrame * mImpl->sceneFeatureDim ||
         sceneFeatureCount % mImpl->sceneFeatureDim != 0 ||
-        sceneValues.size() != sceneFeatureCount || refPath.empty()) {
+        sceneValues.size() != sceneFeatureCount || refPath.empty() || !Twb.allFinite() ||
+        (outputHorizonTwb != nullptr && !outputHorizonTwb->allFinite())) {
         return false;
     }
 
     try {
         const Eigen::Vector3d bodyPosition = Twb.block<3, 1>(0, 3);
         const Eigen::Matrix3d horizonRotation = MakeHorizonRotation(Twb);
+        Eigen::Matrix3d localToOutput = outputCostInWorldFrame
+            ? horizonRotation : Eigen::Matrix3d::Identity();
+        if (outputHorizonTwb != nullptr) {
+            // Position errors use the reference waypoint as their centre, so
+            // origins cancel. Rotate directly from live to reference horizon.
+            localToOutput = MakeHorizonRotation(*outputHorizonTwb).transpose() * horizonRotation;
+        }
 
         auto buildWaypointInput = [&](
             const std::vector<std::vector<double>> &path,
@@ -859,17 +900,19 @@ bool DepthCostInference::QueryWithFeature(
             return true;
         };
 
-        mImpl->repeatedSceneKeys.resize(refPath.size() * sceneFeatureCount);
-        mImpl->repeatedSceneValues.resize(refPath.size() * sceneFeatureCount);
-        for (size_t k = 0; k < refPath.size(); ++k) {
-            std::copy(sceneKeys.begin(), sceneKeys.end(),
-                      mImpl->repeatedSceneKeys.begin() + k * sceneFeatureCount);
-            std::copy(sceneValues.begin(), sceneValues.end(),
-                      mImpl->repeatedSceneValues.begin() + k * sceneFeatureCount);
+        if (!mImpl->sharedSceneKV) {
+            mImpl->repeatedSceneKeys.resize(refPath.size() * sceneFeatureCount);
+            mImpl->repeatedSceneValues.resize(refPath.size() * sceneFeatureCount);
+            for (size_t k = 0; k < refPath.size(); ++k) {
+                std::copy(sceneKeys.begin(), sceneKeys.end(),
+                          mImpl->repeatedSceneKeys.begin() + k * sceneFeatureCount);
+                std::copy(sceneValues.begin(), sceneValues.end(),
+                          mImpl->repeatedSceneValues.begin() + k * sceneFeatureCount);
+            }
         }
 
         std::array<int64_t, 3> sceneKvShape = {
-            static_cast<int64_t>(refPath.size()),
+            mImpl->sharedSceneKV ? 1 : static_cast<int64_t>(refPath.size()),
             static_cast<int64_t>(sceneFeatureCount / mImpl->sceneFeatureDim),
             static_cast<int64_t>(mImpl->sceneFeatureDim)};
         std::array<int64_t, 2> waypointShape = {
@@ -879,13 +922,17 @@ bool DepthCostInference::QueryWithFeature(
         if (!buildWaypointInput(refPath, mImpl->waypointInput)) {
             return false;
         }
+        // ORT borrows these immutable snapshot buffers only until Run returns.
+        float *keyData = mImpl->sharedSceneKV ? const_cast<float *>(sceneKeys.data()) : mImpl->repeatedSceneKeys.data();
+        float *valueData = mImpl->sharedSceneKV ? const_cast<float *>(sceneValues.data()) : mImpl->repeatedSceneValues.data();
+        const size_t kvElements = mImpl->sharedSceneKV ? sceneFeatureCount : mImpl->repeatedSceneKeys.size();
         Ort::Value fieldFeatureTensor = Ort::Value::CreateTensor<float>(
-            mImpl->memoryInfo, mImpl->repeatedSceneKeys.data(),
-            mImpl->repeatedSceneKeys.size(), sceneKvShape.data(),
+            mImpl->memoryInfo, keyData,
+            kvElements, sceneKvShape.data(),
             sceneKvShape.size());
         Ort::Value fieldValueTensor = Ort::Value::CreateTensor<float>(
-            mImpl->memoryInfo, mImpl->repeatedSceneValues.data(),
-            mImpl->repeatedSceneValues.size(), sceneKvShape.data(),
+            mImpl->memoryInfo, valueData,
+            kvElements, sceneKvShape.data(),
             sceneKvShape.size());
         Ort::Value fieldWaypointTensor = Ort::Value::CreateTensor<float>(
             mImpl->memoryInfo, mImpl->waypointInput.data(),
@@ -903,10 +950,11 @@ bool DepthCostInference::QueryWithFeature(
             mImpl->memoryInfo, mImpl->factorOutput.data(),
             mImpl->factorOutput.size(), factorShape.data(),
             factorShape.size());
+        Ort::Value outputs[] = {std::move(factorOutputTensor)};
         try {
             mImpl->mlpSession->Run(
                 Ort::RunOptions{nullptr}, mlpInputNames, mlpInputs, 3,
-                mlpOutputNames, &factorOutputTensor, 1);
+                mlpOutputNames, outputs, 1);
         } catch (const Ort::Exception &e) {
             std::cerr << "[DepthCostInference] ONNX Runtime collision-cost MLP "
                          "failed; expected output cost_factors shape ["
@@ -921,10 +969,8 @@ bool DepthCostInference::QueryWithFeature(
                     mImpl->factorOutput[k * kCoeffDim + i]);
             }
             std::vector<double> costCoefficients;
-            const Eigen::Matrix4d coefficientFrame =
-                outputCostInWorldFrame ? Twb : Eigen::Matrix4d::Identity();
-            if (!TransformCostFactorsToWorld(
-                    localFactors, coefficientFrame, costCoefficients,
+            if (!TransformCostFactorsToFrame(
+                    localFactors, localToOutput, costCoefficients,
                     mImpl->maxSpeed)) {
                 std::cerr << "[DepthCostInference] failed to transform "
                              "collision-cost factors for waypoint "
@@ -934,6 +980,7 @@ bool DepthCostInference::QueryWithFeature(
             std::copy(costCoefficients.begin(), costCoefficients.end(),
                       coefficients.begin() + k * kCoeffDim);
         }
+        if (referencePath != nullptr) *referencePath = refPath;
     } catch (const Ort::Exception &e) {
         std::cerr << "[DepthCostInference] ONNX Runtime collision-cost inference "
                      "failed: "

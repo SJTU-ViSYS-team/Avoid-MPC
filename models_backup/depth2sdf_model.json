@@ -1,0 +1,95 @@
+{
+  "checkpoint": "/home/zlz/depth2cost/exps/depth2cost/run7/model_final.pth",
+  "coefficient_order": [
+    "s_a2x",
+    "s_a1x",
+    "s_a2y",
+    "s_a1y",
+    "s_a2z",
+    "s_a1z",
+    "s_b",
+    "dx_a2x",
+    "dx_a1x",
+    "dx_a2y",
+    "dx_a1y",
+    "dx_a2z",
+    "dx_a1z",
+    "dx_b",
+    "dy_a2x",
+    "dy_a1x",
+    "dy_a2y",
+    "dy_a1y",
+    "dy_a2z",
+    "dy_a1z",
+    "dy_b",
+    "dz_a2x",
+    "dz_a1x",
+    "dz_a2y",
+    "dz_a1y",
+    "dz_a2z",
+    "dz_a1z",
+    "dz_b"
+  ],
+  "coordinate_frame": "yaw_only_horizon",
+  "depth_preprocessing": {
+    "clamp": [
+      0.3,
+      24.0
+    ],
+    "input_name": "raw_depth",
+    "input_shape": [
+      1,
+      1,
+      480,
+      640
+    ],
+    "input_units": "meters",
+    "invalid_depth_replacement": 24.0,
+    "inverse_depth_offset": -0.6,
+    "inverse_depth_scale": 3.0,
+    "max_pool_kernel": [
+      10,
+      10
+    ],
+    "network_input_shape": [
+      1,
+      1,
+      48,
+      64
+    ]
+  },
+  "direction_definition": "unit_vector_from_query_point_to_nearest_obstacle_surface",
+  "exported_at": "2026-08-19T06:59:58.978044+00:00",
+  "fields": [
+    "s",
+    "dx",
+    "dy",
+    "dz"
+  ],
+  "files": {
+    "depth2sdf_cnn.onnx": "e25776165bf9e7c330ef2f3f6b9104447a1717ee87587da5d31926f7a1223c7c",
+    "depth2sdf_mlp.onnx": "b01d5223caa993a4d63982a7447bc5a5f908772924b0068ec674d8a03081b001"
+  },
+  "local_polynomial_origin": "queried_waypoint",
+  "model_type": "local_clearance_sdf_and_nearest_obstacle_direction",
+  "polynomial_basis": [
+    "a2x",
+    "a1x",
+    "a2y",
+    "a1y",
+    "a2z",
+    "a1z",
+    "b"
+  ],
+  "sdf_definition": "nearest_obstacle_signed_distance_minus_collision_query_radius",
+  "sdf_sign": "positive_free_negative_collision",
+  "waypoint_inputs": [
+    "wp_horizon_x",
+    "wp_horizon_y",
+    "wp_horizon_z",
+    "body_z_axis_x",
+    "body_z_axis_y",
+    "body_z_axis_z",
+    "collision_query_radius"
+  ]
+}

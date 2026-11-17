@@ -16,7 +16,6 @@ def generate_launch_description():
         "depth_cost_current_encoder_onnx"
     )
     depth_cost_mlp_onnx = LaunchConfiguration("depth_cost_mlp_onnx")
-    con_dt = LaunchConfiguration("con_dt")
     task = LaunchConfiguration("task")
     tau_fit_enable = LaunchConfiguration("tau_fit_enable")
 
@@ -42,7 +41,6 @@ def generate_launch_description():
                 "depth_cost_current_encoder_onnx", default_value=""
             ),
             DeclareLaunchArgument("depth_cost_mlp_onnx"),
-            DeclareLaunchArgument("con_dt", default_value="0.033"),
             DeclareLaunchArgument("task", default_value="forward"),
             DeclareLaunchArgument("tau_fit_enable", default_value="true"),
             Node(
@@ -87,7 +85,6 @@ def generate_launch_description():
                 parameters=[
                     mpc_params,
                     {
-                        "con_dt": con_dt,
                         "mpc_so": mpc_so,
                         "depth_cost_encoder_onnx": depth_cost_encoder_onnx,
                         "depth_cost_current_encoder_onnx": (
