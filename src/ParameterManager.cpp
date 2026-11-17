@@ -119,6 +119,22 @@ void ParameterManager::SetupConParam(
     con.rotorDragQuadraticCoefficients = ReadDragCoefficients(
         nodeHandle, "rotor_drag_quadratic_coefficients", {0.0, 0.0, 0.0});
 
+    auto &id = con.identification;
+    ReadParam(nodeHandle, "system_identification_enable", id.enabled, false);
+    ReadParam(nodeHandle, "system_identification_topic", id.topic,
+              std::string("/system_identification/parameters"));
+    id.initialDrag = ReadDragCoefficients(nodeHandle, "system_identification_initial_drag",
+                                         {0.033, 0.033, 0.033});
+    ReadParam(nodeHandle, "system_identification_apply_time_constant", id.applyTimeConstant, 2.0);
+    ReadParam(nodeHandle, "system_identification_max_tau_rate", id.maxTauRate, 2.0);
+    ReadParam(nodeHandle, "system_identification_max_drag_rate", id.maxDragRate, 0.2);
+    for (double value : {id.applyTimeConstant, id.maxTauRate, id.maxDragRate}) {
+        if (!std::isfinite(value) || value <= 0.0)
+            throw std::invalid_argument("system identification limits must be finite and positive");
+    }
+    if (id.topic.empty())
+        throw std::invalid_argument("system identification topic must not be empty");
+
     ReadParam(nodeHandle, "decay", con.decay, 0.0);
 
     ReadParam(nodeHandle, "use_odom_est", con.useOdomEst, false);
@@ -130,22 +146,6 @@ void ParameterManager::SetupConParam(
     ReadParam(nodeHandle, "yaw_time_constant", con.yawTimeConstant, 0.5);
     ReadParam(nodeHandle, "yaw_min_horizontal_speed",
               con.yawMinHorizontalSpeed, 0.1);
-
-    ReadParam(nodeHandle, "tau_fit_enable", con.tauFitEnable, false);
-    ReadParam(nodeHandle, "tau_fit_command_delay", con.tauFitCommandDelay,
-              0.03);
-    ReadParam(nodeHandle, "tau_fit_min", con.tauFitMin, 1.0);
-    ReadParam(nodeHandle, "tau_fit_max", con.tauFitMax, 30.0);
-    ReadParam(nodeHandle, "tau_fit_forgetting_factor",
-              con.tauFitForgettingFactor, 0.995);
-    ReadParam(nodeHandle, "tau_fit_min_excitation", con.tauFitMinExcitation,
-              0.5);
-    ReadParam(nodeHandle, "tau_fit_warmup_samples", con.tauFitWarmupSamples,
-              100);
-    ReadParam(nodeHandle, "tau_fit_apply_time_constant",
-              con.tauFitApplyTimeConstant, 2.0);
-    ReadParam(nodeHandle, "tau_fit_max_apply_rate", con.tauFitMaxApplyRate,
-              2.0);
 
     ReadParam(nodeHandle, "depth_cost_encoder_onnx", con.depthCostEncoderPath,
               std::string());

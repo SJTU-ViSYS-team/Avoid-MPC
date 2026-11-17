@@ -41,6 +41,17 @@ TEST_F(MpcParameters, ControlPeriodCanBeOverridden) {
     EXPECT_DOUBLE_EQ(con.dt, .033);
 }
 
+TEST_F(MpcParameters, ExternalIdentificationPreservesConfiguredTauAboveThirty) {
+    Param::GetInstance().init(MakeNode({
+        rclcpp::Parameter("system_identification_enable", true),
+        rclcpp::Parameter("tau_a_x", 40.0),
+        rclcpp::Parameter("tau_a_y", 40.21675029),
+        rclcpp::Parameter("tau_a_z", 40.79816293)}));
+    const auto &con = Param::GetConParam();
+    EXPECT_TRUE(con.identification.enabled);
+    EXPECT_EQ(con.taus, (std::vector<double>{40.0, 40.21675029, 40.79816293}));
+}
+
 TEST_F(MpcParameters, ReadsAndValidatesBodyRotorDragCoefficients) {
     Param::GetInstance().init(MakeNode());
     EXPECT_TRUE(Param::GetConParam().rotorDragCoefficients.isApprox(

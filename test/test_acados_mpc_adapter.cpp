@@ -223,3 +223,32 @@ TEST(AcadosMpcAdapter, NextPredictionUsesX1IncludingSingleStepHorizon) {
         EXPECT_TRUE(mpc.GetNextPredictedState().empty());
     }
 }
+
+TEST(AcadosMpcAdapter, IdentifiedWorldDynamicsRemainCorrectInRotatedHorizon) {
+    constexpr double dt = .033;
+    const double c = std::sqrt(.5);
+    AcadosMpc mpc(1, dt, AVOID_MPC_ACADOS_TEST_LIBRARY);
+    std::vector<double> weights(22, 0.0);
+    weights[18] = weights[19] = weights[20] = 1.0;
+    mpc.SetupWeights(weights);
+    mpc.SetupTau({4., 8., 12.});
+    mpc.SetupDynamics({.2, .4, .1}, {c, -c, 0, c, c, 0, 0, 0, 1});
+    mpc.SetDroneAccelLimits(9.81, 9.81, 0.);
+    std::vector<double> parameters(kNx + kNx + kCoeffDim + kNx, 0.0);
+    // world v=[1,0,0], a=[1,0,0], rotated into solver coordinates.
+    parameters[3] = parameters[6] = c;
+    parameters[4] = parameters[7] = -c;
+    std::vector<double> u;
+    std::vector<std::vector<double>> trajectory;
+    ASSERT_TRUE(std::isfinite(mpc.Solve(parameters, u, trajectory)));
+    const auto &x = mpc.GetNextPredictedState();
+    const double expectedA = std::exp(-4. * dt);
+    const double expectedV = std::exp(-.2 * dt) +
+        (std::exp(-.2 * dt) - expectedA) / (4. - .2);
+    EXPECT_NEAR(c * x[6] - c * x[7], expectedA, 1e-8);
+    EXPECT_NEAR(c * x[6] + c * x[7], 0., 1e-8);
+    EXPECT_NEAR(c * x[3] - c * x[4], expectedV, 1e-8);
+    EXPECT_NEAR(c * x[3] + c * x[4], 0., 1e-8);
+    EXPECT_THROW(mpc.SetupDynamics({-.1, 0, 0}, {1,0,0,0,1,0,0,0,1}), std::invalid_argument);
+    EXPECT_THROW(mpc.SetupDynamics({0,0,0}, {0,0,0,0,0,0,0,0,0}), std::invalid_argument);
+}

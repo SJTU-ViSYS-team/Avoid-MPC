@@ -16,6 +16,7 @@ import casadi as ca
 import numpy as np
 import yaml
 from acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
+from mpc_dynamics import rk4_dynamics
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ STATE_DIM = 9
 CONTROL_DIM = 3
 COST_COEFF_DIM = 28
 WEIGHTS_DIM = 22
-STAGE_PARAMETER_DIM = 73
+STAGE_PARAMETER_DIM = 85
 GRAVITY = 9.81
 
 Q_UPPER_TRIANGLE = tuple(
@@ -41,25 +42,7 @@ def read_mpc_config(path: Path) -> dict:
 
 
 def rk4_discrete_dynamics(x, u, tau, dt, use_drag: bool):
-    def ode(state):
-        velocity = state[3:6]
-        acceleration = state[6:9]
-        drag = 0.033 * velocity if use_drag else ca.SX.zeros(3, 1)
-        return ca.vertcat(
-            velocity,
-            acceleration - drag,
-            (u - ca.vertcat(0.0, 0.0, GRAVITY) - acceleration) * tau,
-        )
-
-    result = x
-    substep = dt / 4.0
-    for _ in range(4):
-        k1 = substep * ode(result)
-        k2 = substep * ode(result + 0.5 * k1)
-        k3 = substep * ode(result + 0.5 * k2)
-        k4 = substep * ode(result + k3)
-        result = result + (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0
-    return result
+    return rk4_dynamics(x, u, tau, ca.DM.ones(3) * (0.033 if use_drag else 0), dt)
 
 
 def collision_cost(position, velocity, coeff):
@@ -93,7 +76,8 @@ def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
     terminal_stage = p[71]
     runtime_dt = p[72]
 
-    x_next = rk4_discrete_dynamics(x, u, tau, runtime_dt, use_drag)
+    rotation = ca.reshape(p[73:82], 3, 3).T  # row-major C ABI
+    x_next = rk4_dynamics(x, u, tau, p[82:85], runtime_dt, rotation)
     delta_ref = x_next - ref
     delta_target = x_next - target
     goal_cost = ca.dot(weights[0:9], delta_target * delta_target)
@@ -137,6 +121,8 @@ def make_ocp(config: dict, export_dir: Path, max_iter: int) -> AcadosOcp:
     parameter_values[46:49] = np.array([6.0, 6.0, 12.0])
     parameter_values[49:71] = 1.0
     parameter_values[72] = dt
+    parameter_values[73:82] = np.eye(3).ravel()
+    parameter_values[82:85] = 0.033 if use_drag else 0.0
     ocp.parameter_values = parameter_values
 
     ocp.solver_options.N_horizon = horizon
@@ -175,7 +161,8 @@ def copy_runtime_libraries(acados_root: Path, output_dir: Path) -> None:
     shutil.copy2(blasfeo, output_dir / "libblasfeo.so.0")
 
 
-def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path, default_dt: float) -> Path:
+def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path,
+                default_dt: float, default_drag: float = 0.0) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     solver_library_name = f"libacados_ocp_solver_{MODEL_NAME}.so"
     shutil.copy2(export_dir / solver_library_name, output_dir / solver_library_name)
@@ -189,6 +176,7 @@ def build_c_abi(export_dir: Path, output_dir: Path, acados_root: Path, default_d
         "-fPIC",
         "-shared",
         f"-DAVOID_MPC_ACADOS_DEFAULT_DT={default_dt:.17g}",
+        f"-DAVOID_MPC_ACADOS_DEFAULT_DRAG={default_drag:.17g}",
         str(ROOT / "src" / "AvoidMpcAcadosC.cpp"),
         "-I",
         str(ROOT / "include"),
@@ -246,6 +234,7 @@ def write_description(
             "collision weight is constant over the horizon, matching legacy code",
             "each stage evaluates state costs at the RK4-predicted next state",
             "N and dt are runtime arguments; stage parameter 72 carries dt into dynamics and predicted-state cost",
+            "stage parameters 73:82 contain row-major horizon-to-world rotation; 82:85 contain world linear drag",
             "predicted positions are unbounded; initial state and control bounds remain enforced",
         ],
     }
@@ -298,7 +287,8 @@ def main() -> None:
     AcadosOcpSolver.generate(ocp)
     AcadosOcpSolver.build(str(args.export_dir), verbose=True)
     library = build_c_abi(args.export_dir, args.output_dir, args.acados_root,
-                          float(config["mpc_dt"]))
+                          float(config["mpc_dt"]),
+                          0.033 if int(config["use_drag_coefficient"]) == 1 else 0.0)
     write_description(args.output_dir, config, args.acados_root, args.max_iter)
     shutil.copy2(ROOT / "include" / "AvoidMpcAcados.h", args.output_dir)
     print(f"Generated C++ ABI library: {library}")

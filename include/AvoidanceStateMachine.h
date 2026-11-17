@@ -5,13 +5,12 @@
 #include "DepthCostInference.h"
 #include "HorizonFrame.h"
 #include "MpcBlockageRecovery.h"
-#include "OnlineTauEstimator.h"
 #include "VelocityYawController.h"
+#include <avoid_mpc/msg/dynamics_parameters.hpp>
 #include <atomic>
 #include <array>
 #include <condition_variable>
 #include <cstdint>
-#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <Eigen/Geometry>
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
@@ -70,8 +69,10 @@ private:
                 const std::vector<double> &nextPredictedState);
     void PubSlowDownCmd();
     double UpdateVelocityYaw(const Eigen::Vector3d &velocity);
-    void UpdateOnlineTau(double curTime);
-    void PublishTauFitStatus(double curTime);
+    void ApplyIdentifiedDynamics(double curTime);
+    void DynamicsCallback(avoid_mpc::msg::DynamicsParameters::ConstSharedPtr msg);
+    std::vector<double> ToModelState(const std::vector<double> &state) const;
+    void ToPhysicalState(std::vector<double> &state) const;
     bool QueryDepthCostCoefficients(std::vector<double> &coefficients,
                                     Eigen::Matrix4d &horizonTwb);
     std::vector<double> GetRefStates(
@@ -115,19 +116,18 @@ private:
     DepthCostInference mDepthCostInference;
 
     COGFilter mCogFilter;
-    OnlineTauEstimator mTauEstimator;
     std::vector<double> mAppliedTaus;
-    bool mParamTauFitEnable;
-    double mLastTauStatusTime;
-    double mLastTauLogTime;
-    std::array<bool, OnlineTauEstimator::kAxisCount> mLastTauReady;
+    Eigen::Vector3d mAppliedDrag = Eigen::Vector3d::Zero();
+    std::array<double, 3> mTargetTaus{};
+    Eigen::Vector3d mTargetDrag = Eigen::Vector3d::Zero();
+    bool mHasIdentifiedDynamics = false;
+    double mLastDynamicsApplyTime = -1.0;
+    rclcpp::Subscription<avoid_mpc::msg::DynamicsParameters>::SharedPtr mSubDynamics;
 
     rclcpp::Publisher<quadrotor_msgs::msg::Command>::SharedPtr mPubCmd;
     rclcpp::Publisher<quadrotor_msgs::msg::TakeoffLand>::SharedPtr
         mPubTakeoffLand;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr mPubTrajVis;
-    rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
-        mPubTauFitStatus;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr mSubOdom;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr mSubDepth;

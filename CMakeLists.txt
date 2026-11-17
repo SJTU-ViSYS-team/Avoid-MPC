@@ -11,6 +11,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
 find_package(ament_cmake REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -18,11 +19,16 @@ find_package(nav_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
-find_package(diagnostic_msgs REQUIRED)
 find_package(quadrotor_msgs REQUIRED)
 find_package(OpenCV 4 REQUIRED)
 find_package(Eigen3 3.1.0 REQUIRED)
 find_package(OnnxRuntime REQUIRED)
+
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/DynamicsParameters.msg"
+  DEPENDENCIES std_msgs
+)
+rosidl_get_typesupport_target(dynamics_typesupport ${PROJECT_NAME} rosidl_typesupport_cpp)
 
 include_directories(
   include
@@ -39,7 +45,6 @@ add_executable(mpc_obstacle_avoidance_node
   src/AvoidanceStateMachine.cpp
   src/ParameterManager.cpp
   src/COGFilter.cpp
-  src/OnlineTauEstimator.cpp
   src/VelocityYawController.cpp
   src/HorizonFrame.cpp
 )
@@ -51,11 +56,11 @@ ament_target_dependencies(mpc_obstacle_avoidance_node
   nav_msgs
   trajectory_msgs
   geometry_msgs
-  diagnostic_msgs
   quadrotor_msgs
 )
 
 target_link_libraries(mpc_obstacle_avoidance_node
+  "${dynamics_typesupport}"
   ${OpenCV_LIBS}
   ${ONNXRUNTIME_LIBRARY}
   ${CMAKE_DL_LIBS}
@@ -69,6 +74,10 @@ install(TARGETS mpc_obstacle_avoidance_node
 )
 
 install(PROGRAMS tools/isaac_arena_bridge.py
+  tools/system_identification_node.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+install(FILES tools/mpc_dynamics.py tools/system_identification.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -84,6 +93,20 @@ install(DIRECTORY config launch so models
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  set(AVOID_MPC_IDENTIFICATION_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
+    "Python interpreter with CasADi, scipy and ROS for identification tests")
+  execute_process(COMMAND "${AVOID_MPC_IDENTIFICATION_PYTHON}" -c "import casadi, scipy, rclpy"
+    RESULT_VARIABLE identification_python_status OUTPUT_QUIET ERROR_QUIET)
+  if(identification_python_status EQUAL 0)
+    ament_add_test(test_system_identification
+      COMMAND "${AVOID_MPC_IDENTIFICATION_PYTHON}" "${PROJECT_SOURCE_DIR}/test/test_system_identification.py"
+      GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 30)
+    ament_add_test(test_system_identification_node
+      COMMAND "${AVOID_MPC_IDENTIFICATION_PYTHON}" "${PROJECT_SOURCE_DIR}/test/test_system_identification_node.py"
+      GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 30 ENV ROS_DOMAIN_ID=49)
+  else()
+    message(WARNING "Identification tests need CasADi/scipy/rclpy; set AVOID_MPC_IDENTIFICATION_PYTHON")
+  endif()
   ament_add_gtest(test_mpc_blockage_recovery test/test_mpc_blockage_recovery.cpp)
   ament_add_gtest(test_mpc_reference test/test_mpc_reference.cpp)
   ament_target_dependencies(test_mpc_reference rclcpp trajectory_msgs)
@@ -114,15 +137,6 @@ if(BUILD_TESTING)
   ament_add_test(test_isaac_takeoff_launch
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/test/test_isaac_takeoff_launch.py"
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO TIMEOUT 20)
-  ament_add_gtest(test_online_tau_estimator
-    test/test_online_tau_estimator.cpp
-    src/OnlineTauEstimator.cpp
-  )
-  target_include_directories(test_online_tau_estimator PRIVATE
-    include
-    ${EIGEN3_INCLUDE_DIR}
-  )
-
   ament_add_gtest(test_velocity_yaw_controller
     test/test_velocity_yaw_controller.cpp
     src/VelocityYawController.cpp
@@ -210,4 +224,5 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_dependencies(rclcpp)
+ament_export_dependencies(rosidl_default_runtime)
 ament_package()

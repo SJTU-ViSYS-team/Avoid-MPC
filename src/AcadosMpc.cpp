@@ -49,6 +49,7 @@ struct AcadosMpc::Impl {
                           double *, double *, int, double *, int, double *,
                           double *);
     using StatusString = const char *(*)(int);
+    using SetDynamics = int (*)(AvoidMpcAcadosHandle *, const double *, const double *);
 
     ~Impl() {
         if (handle != nullptr && destroy != nullptr) {
@@ -69,6 +70,7 @@ struct AcadosMpc::Impl {
     SetWarmStart setWarmStart = nullptr;
     Solve solve = nullptr;
     StatusString statusString = nullptr;
+    SetDynamics setDynamics = nullptr;
 
     int horizon = 0;
     int problemDataSize = 0;
@@ -112,6 +114,12 @@ AcadosMpc::AcadosMpc(int horizonSteps, double dt,
         mImpl->library, "avoid_mpc_acados_solve");
     mImpl->statusString = LoadSymbol<Impl::StatusString>(
         mImpl->library, "avoid_mpc_acados_status_string");
+    // Legacy bundles remain usable until online identification is enabled.
+    dlerror();
+    void *dynamicsSymbol = dlsym(mImpl->library, "avoid_mpc_acados_set_dynamics");
+    if (dlerror() == nullptr && dynamicsSymbol != nullptr) {
+        std::memcpy(&mImpl->setDynamics, &dynamicsSymbol, sizeof(dynamicsSymbol));
+    }
 
     mImpl->handle = mImpl->create(horizonSteps, dt);
     if (mImpl->handle == nullptr) {
@@ -170,6 +178,20 @@ void AcadosMpc::SetupGains(const std::vector<double> &gains) {
         throw std::invalid_argument("acados MPC gain vector must contain 3 values");
     }
     mImpl->gains = gains;
+}
+
+void AcadosMpc::SetupDynamics(const std::vector<double> &drag,
+                             const std::vector<double> &rotation) {
+    if (drag.size() != 3 || rotation.size() != 9) {
+        throw std::invalid_argument("dynamics requires drag[3] and rotation[9]");
+    }
+    if (mImpl->setDynamics == nullptr) {
+        throw std::runtime_error(
+            "online identification requires regenerating the acados solver with tools/mpc_obstacle_acados.py");
+    }
+    if (mImpl->setDynamics(mImpl->handle, drag.data(), rotation.data()) != 0) {
+        throw std::invalid_argument("invalid drag or horizon rotation");
+    }
 }
 
 void AcadosMpc::SetDroneAccelLimits(double aMinZ, double aMaxZ,

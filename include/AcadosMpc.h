@@ -18,6 +18,9 @@ public:
     void SetupWeights(const std::vector<double> &weights);
     void SetupTau(const std::vector<double> &tau);
     void SetupGains(const std::vector<double> &gains);
+    // Requires a regenerated solver. Rotation is row-major horizon-to-world.
+    void SetupDynamics(const std::vector<double> &drag,
+                       const std::vector<double> &rotation);
     void SetDroneAccelLimits(double aMinZ, double aMaxZ, double aMaxXy);
     void SetInitialWaypoints(
         const std::vector<std::vector<double>> &waypoints);

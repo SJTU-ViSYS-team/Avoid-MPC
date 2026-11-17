@@ -13,6 +13,12 @@ public:
         Eigen::Matrix4d Tbc;
     };
     struct ConParam {
+        struct Identification {
+            bool enabled;
+            std::string topic;
+            Eigen::Vector3d initialDrag;
+            double applyTimeConstant, maxTauRate, maxDragRate;
+        } identification;
         double dt;
         int N;
         double conDt;
@@ -41,16 +47,6 @@ public:
 
         double yawTimeConstant;
         double yawMinHorizontalSpeed;
-
-        bool tauFitEnable;
-        double tauFitCommandDelay;
-        double tauFitMin;
-        double tauFitMax;
-        double tauFitForgettingFactor;
-        double tauFitMinExcitation;
-        int tauFitWarmupSamples;
-        double tauFitApplyTimeConstant;
-        double tauFitMaxApplyRate;
 
         std::string depthCostEncoderPath;
         std::string depthCostCurrentEncoderPath;

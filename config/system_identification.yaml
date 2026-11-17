@@ -1,0 +1,29 @@
+system_identification:
+  ros__parameters:
+    world_frame: world
+    # Existing avoid_mpc/bfctrl odometry contains world-frame linear velocity.
+    odom_velocity_frame: world
+    command_topic: /bfctrl/cmd
+    odom_topic: /bfctrl/local_odom
+    status_topic: /bfctrl/statue
+    status_timeout: 0.5
+    initial_tau: [6.0, 6.0, 12.0]
+    initial_drag: [0.033, 0.033, 0.033]
+    tau_min: 0.1
+    tau_max: 100.0
+    drag_max: 3.0
+    sample_period: 0.02
+    min_window_duration: 0.5
+    command_delay: 0.03
+    command_timeout: 0.2
+    max_sample_gap: 0.1
+    data_timeout: 0.3
+    fit_period: 0.5
+    max_evaluations: 25
+    position_scale: 0.1
+    velocity_scale: 0.2
+    min_command_std: 0.2
+    min_velocity_rms: 0.2
+    min_sensitivity: 0.01
+    max_position_rmse: 0.5
+    max_velocity_rmse: 0.5

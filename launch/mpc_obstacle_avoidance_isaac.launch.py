@@ -20,6 +20,15 @@ def launch_setup(context):
         raise ValueError("num_envs must be positive")
     with open(value("mpc_params"), encoding="utf-8") as stream:
         mpc = yaml.safe_load(stream)["avoid_mpc"]["ros__parameters"]
+    identify = value("system_identification").lower() == "true"
+    mpc["system_identification_enable"] = identify
+    with open(value("identification_params"), encoding="utf-8") as stream:
+        identification = yaml.safe_load(stream)["system_identification"]["ros__parameters"]
+    identification["initial_tau"] = [float(mpc[f"tau_a_{axis}"]) for axis in "xyz"]
+    for name in ("initial_drag", "tau_min", "tau_max", "drag_max", "max_position_rmse", "max_velocity_rmse"):
+        if f"system_identification_{name}" in mpc:
+            identification[name] = mpc[f"system_identification_{name}"]
+    identification["world_frame"] = mpc.get("system_identification_world_frame", identification["world_frame"])
     with open(share / "config/isaac_depth2cost_camera.yaml", encoding="utf-8") as stream:
         mpc.update(yaml.safe_load(stream)["avoid_mpc"]["ros__parameters"])
     with open(share / "config/bfctrl_config.yaml", encoding="utf-8") as stream:
@@ -82,6 +91,14 @@ def launch_setup(context):
         common = [(f"/bfctrl/{topic}", f"{prefix}/bfctrl/{topic}") for topic in
                   ("cmd", "statue", "takeoff_land", "des", "home", "traj_start_trigger")]
         common += [("/mavros/imu/data", f"{prefix}/imu")]
+        if identify:
+            nodes.append(Node(
+                package="avoid_mpc", executable="system_identification_node.py",
+                prefix=[shlex.quote(value("identification_python"))],
+                name="system_identification", namespace=f"drone_{i}", output="screen",
+                parameters=[identification, {"command_topic": f"{prefix}/bfctrl/cmd",
+                                             "odom_topic": f"{prefix}/odom",
+                                             "status_topic": f"{prefix}/bfctrl/statue"}]))
         nodes += [
             Node(package="betaflight_ctrl", executable="bfctrl_node",
                  name=f"bfctrl_{i}", output="screen", parameters=[ctrl],
@@ -92,14 +109,14 @@ def launch_setup(context):
                      ("/mavros/setpoint_raw/attitude", f"{prefix}/mavros/setpoint_raw/attitude"),
                  ]),
             Node(package="avoid_mpc", executable="mpc_obstacle_avoidance_node",
-                 name=f"avoid_mpc_{i}", output="screen", parameters=[mpc],
+                 name=f"avoid_mpc_{i}", output="screen", parameters=[mpc, {
+                     "system_identification_topic": f"{prefix}/system_identification/parameters"}],
                  remappings=common + [
                      ("/bfctrl/local_odom", f"{prefix}/odom"),
                      ("/depth", f"{prefix}/depth"),
                      ("/global_goal", f"{prefix}/global_goal"),
                      ("/Path", f"{prefix}/mpc_path"),
                      ("/mpc/reference", f"{prefix}/mpc/reference"),
-                     ("/avoid_mpc/tau_fit/status", f"{prefix}/tau_fit/status"),
                  ]),
         ]
     return nodes
@@ -119,6 +136,9 @@ def generate_launch_description():
         "collision_cost_weight": "",
         "mpc_params": os.path.join(share, "config/mpc_parameters_latest.yaml"),
         "bridge_python": "/home/zlz/ros2_venv/bin/python3",
+        "system_identification": "true",
+        "identification_params": os.path.join(share, "config/system_identification.yaml"),
+        "identification_python": "/home/zlz/ros2_venv/bin/python3",
     }
     return LaunchDescription([
         *[DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()],

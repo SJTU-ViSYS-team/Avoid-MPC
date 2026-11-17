@@ -1,9 +1,11 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -17,7 +19,6 @@ def generate_launch_description():
     )
     depth_cost_mlp_onnx = LaunchConfiguration("depth_cost_mlp_onnx")
     task = LaunchConfiguration("task")
-    tau_fit_enable = LaunchConfiguration("tau_fit_enable")
 
     avoid_share = FindPackageShare("avoid_mpc")
     default_mpc_params = PathJoinSubstitution(
@@ -42,7 +43,19 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("depth_cost_mlp_onnx"),
             DeclareLaunchArgument("task", default_value="forward"),
-            DeclareLaunchArgument("tau_fit_enable", default_value="true"),
+            DeclareLaunchArgument("system_identification", default_value="false"),
+            DeclareLaunchArgument("identification_python", default_value="/home/zlz/ros2_venv/bin/python3"),
+            DeclareLaunchArgument("identification_params", default_value=PathJoinSubstitution(
+                [avoid_share, "config", "system_identification.yaml"])),
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(PathJoinSubstitution(
+                    [avoid_share, "launch", "system_identification.launch.py"])),
+                condition=IfCondition(LaunchConfiguration("system_identification")),
+                launch_arguments={
+                    "mpc_params": mpc_params,
+                    "identification_params": LaunchConfiguration("identification_params"),
+                    "identification_python": LaunchConfiguration("identification_python"),
+                }.items()),
             Node(
                 package="airsim_ros2_pkgs",
                 executable="airsim_node",
@@ -93,7 +106,8 @@ def generate_launch_description():
                         "depth_cost_mlp_onnx": depth_cost_mlp_onnx,
                         "task": task,
                         "visualize": visualize,
-                        "tau_fit_enable": tau_fit_enable,
+                        "system_identification_enable": ParameterValue(
+                            LaunchConfiguration("system_identification"), value_type=bool),
                     },
                 ],
                 remappings=[

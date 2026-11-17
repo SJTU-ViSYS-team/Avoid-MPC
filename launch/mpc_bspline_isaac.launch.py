@@ -38,7 +38,8 @@ def launch_setup(context):
         repeat=value("repeat").lower() == "true",
     )
     forwarded = ("num_envs", "mpc_params", "seed", "collision_cost_weight",
-                 "ws_host", "ws_port", "bridge_python")
+                 "ws_host", "ws_port", "bridge_python", "system_identification",
+                 "identification_params", "identification_python")
     nodes = [IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(share / "launch/mpc_obstacle_avoidance_isaac.launch.py")),
         launch_arguments={**{k: value(k) for k in forwarded},
@@ -80,6 +81,9 @@ def generate_launch_description():
         "ws_host": os.environ.get("ISAAC_ARENA_WS_HOST", "localhost"),
         "ws_port": os.environ.get("ISAAC_ARENA_WS_PORT", "9090"),
         "bridge_python": "/home/zlz/ros2_venv/bin/python3",
+        "system_identification": "false",
+        "identification_params": str(share / "config/system_identification.yaml"),
+        "identification_python": "/home/zlz/ros2_venv/bin/python3",
     }
     return LaunchDescription([
         *[DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()],

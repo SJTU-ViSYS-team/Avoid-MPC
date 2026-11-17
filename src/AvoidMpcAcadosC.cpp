@@ -16,11 +16,14 @@ constexpr int kNx = AVOID_MPC_ACADOS_STATE_DIM;
 constexpr int kNu = AVOID_MPC_ACADOS_CONTROL_DIM;
 constexpr int kNc = AVOID_MPC_ACADOS_COST_COEFF_DIM;
 constexpr int kNw = AVOID_MPC_ACADOS_WEIGHTS_DIM;
-constexpr int kNp = 73;
-static_assert(kNp == AVOID_MPC_ACADOS_NP, "regenerate acados solver with runtime dt parameter");
+constexpr int kNp = 85;
+static_assert(kNp == AVOID_MPC_ACADOS_NP, "regenerate acados solver with runtime dynamics parameters");
 constexpr double kGravity = 9.81;
 #ifndef AVOID_MPC_ACADOS_DEFAULT_DT
 #error "build C ABI with AVOID_MPC_ACADOS_DEFAULT_DT from the generator config"
+#endif
+#ifndef AVOID_MPC_ACADOS_DEFAULT_DRAG
+#error "build C ABI with AVOID_MPC_ACADOS_DEFAULT_DRAG from the generator config"
 #endif
 
 int ProblemDataSize(int horizon) {
@@ -52,6 +55,10 @@ struct AvoidMpcAcadosHandle {
     ocp_nlp_solver *solver = nullptr;
     int horizon = AVOID_MPC_ACADOS_N;
     double dt = AVOID_MPC_ACADOS_DEFAULT_DT;
+    double drag[3] = {AVOID_MPC_ACADOS_DEFAULT_DRAG,
+                      AVOID_MPC_ACADOS_DEFAULT_DRAG,
+                      AVOID_MPC_ACADOS_DEFAULT_DRAG};
+    double rotation[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     int last_sqp_iterations = -1;
     double last_kkt_norm = INFINITY;
 };
@@ -95,6 +102,8 @@ extern "C" AvoidMpcAcadosHandle *avoid_mpc_acados_create_configured(
     double cost_scaling = 1.0;
     std::vector<double> parameters(kNp, 0.0);
     parameters[72] = dt;
+    std::copy_n(handle->rotation, 9, parameters.data() + 73);
+    std::copy_n(handle->drag, 3, parameters.data() + 82);
     for (int stage = 0; stage <= handle->horizon; ++stage) {
         ocp_nlp_cost_model_set(handle->config, handle->dims, handle->input,
                                stage, "scaling", &cost_scaling);
@@ -133,6 +142,27 @@ extern "C" int avoid_mpc_acados_horizon(const AvoidMpcAcadosHandle *handle) {
 extern "C" int avoid_mpc_acados_problem_data_size(
     const AvoidMpcAcadosHandle *handle) {
     return handle == nullptr ? -1 : ProblemDataSize(handle->horizon);
+}
+
+extern "C" int avoid_mpc_acados_set_dynamics(
+    AvoidMpcAcadosHandle *handle, const double drag[3], const double rotation[9]) {
+    if (handle == nullptr || drag == nullptr || rotation == nullptr) return -1;
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(drag[i]) || drag[i] < 0.0) return -2;
+    }
+    for (int i = 0; i < 9; ++i) {
+        if (!std::isfinite(rotation[i])) return -2;
+    }
+    // Only a proper yaw rotation preserves the gravity convention.
+    const double c = rotation[0], s = rotation[3];
+    const double expected[9] = {c, -s, 0, s, c, 0, 0, 0, 1};
+    if (std::abs(c * c + s * s - 1.0) > 1e-6) return -2;
+    for (int i = 0; i < 9; ++i) {
+        if (std::abs(rotation[i] - expected[i]) > 1e-6) return -2;
+    }
+    std::copy_n(drag, 3, handle->drag);
+    std::copy_n(rotation, 9, handle->rotation);
+    return 0;
 }
 
 extern "C" int avoid_mpc_acados_set_control_bounds(
@@ -245,11 +275,15 @@ extern "C" int avoid_mpc_acados_solve(
         dst += kNw;
         stage_parameter[dst] = stage == n - 1 ? 1.0 : 0.0;
         stage_parameter[72] = handle->dt;
+        std::copy_n(handle->rotation, 9, stage_parameter.data() + 73);
+        std::copy_n(handle->drag, 3, stage_parameter.data() + 82);
         avoid_mpc_acados_acados_update_params(
             handle->capsule, stage, stage_parameter.data(), kNp);
     }
     std::fill(stage_parameter.begin(), stage_parameter.end(), 0.0);
     stage_parameter[72] = handle->dt;
+    std::copy_n(handle->rotation, 9, stage_parameter.data() + 73);
+    std::copy_n(handle->drag, 3, stage_parameter.data() + 82);
     avoid_mpc_acados_acados_update_params(
         handle->capsule, n, stage_parameter.data(), kNp);
 

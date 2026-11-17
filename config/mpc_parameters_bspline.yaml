@@ -76,18 +76,6 @@ avoid_mpc:
     yaw_time_constant: 1.0
     yaw_min_horizontal_speed: 0.1
 
-    # Online acceleration-response identification. Keep disabled in the base
-    # configuration; simulation launch files explicitly enable it.
-    tau_fit_enable: true
-    tau_fit_command_delay: 0.03
-    tau_fit_min: 0.1
-    tau_fit_max: 100.0
-    tau_fit_forgetting_factor: 0.995
-    tau_fit_min_excitation: 0.5
-    tau_fit_warmup_samples: 100
-    tau_fit_apply_time_constant: 2.0
-    tau_fit_max_apply_rate: 2.0
-
     only_trust_vel: false
 
     depth_cost_encoder_onnx: ""

@@ -5,7 +5,8 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -20,6 +21,7 @@ def launch_setup(context):
             return yaml.safe_load(stream)[node]["ros__parameters"]
 
     mpc = parameters(value("mpc_params"), "avoid_mpc")
+    mpc["system_identification_enable"] = value("system_identification").lower() == "true"
     ctrl = parameters(share / "config/bfctrl_config.yaml", "bfctrl")
     ctrl.update(parameters(value("bfctrl_params"), "bfctrl"))
     height = float(mpc["height"])
@@ -56,6 +58,14 @@ def launch_setup(context):
         wrapper["initial_yaw_offset_deg"] = float(value("initial_yaw_offset_deg"))
     depth_topic = value("depth_topic") or f"/{wrapper['vehicle_name']}/front_center/DepthPlanar"
     return [
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(share / "launch/system_identification.launch.py")),
+            condition=IfCondition(LaunchConfiguration("system_identification")),
+            launch_arguments={
+                "mpc_params": value("mpc_params"),
+                "identification_params": value("identification_params"),
+                "identification_python": value("identification_python"),
+            }.items()),
         Node(
             condition=IfCondition(LaunchConfiguration("start_airsim_wrapper")),
             package="airsim_ros2_pkgs", executable="airsim_node",
@@ -95,6 +105,9 @@ def generate_launch_description():
         "depth_cost_encoder_onnx": "",
         "depth_cost_current_encoder_onnx": "",
         "depth_cost_mlp_onnx": "",
+        "system_identification": "false",
+        "identification_params": str(share / "config/system_identification.yaml"),
+        "identification_python": "/home/zlz/ros2_venv/bin/python3",
     }
     return LaunchDescription([
         *[DeclareLaunchArgument(name, default_value=default)

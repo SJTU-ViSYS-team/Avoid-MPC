@@ -53,11 +53,13 @@ leaving TASK restores the original weight. State changes are logged. The
 threshold must be finite and positive. This displacement-only criterion also
 classifies intentional hover as blocked.
 
-Regenerate the bundle once for this new interface and 73-parameter model.
+Regenerate the bundle once for the current 85-parameter model.
 After that, changing N or dt in YAML only requires restarting the controller;
 it does not require generating another library. The no-argument C constructor
-is retained and uses the generation-time defaults. The drag-model selection
-and solver algorithm/options remain generation-time settings.
+is retained and uses the generation-time defaults. The drag default and solver
+algorithm/options are generation-time settings. The optional
+`avoid_mpc_acados_set_dynamics` extension updates drag and the horizon rotation
+at runtime; see [trajectory identification](system_identification.md).
 
 Stage 0 is fixed to the supplied initial state. Predicted positions, including
 the terminal state, have no hard bounds; control limits and RK4 dynamics remain
@@ -100,8 +102,8 @@ attitude.
 This is output compensation, separate from the generation-time
 `use_drag_coefficient` dynamics option, and requires no solver regeneration.
 The solver's bounds still constrain `u_0`; the final compensated command is
-not clipped again. Slowdown fallback uses its existing feedback law. Online
-tau identification records the actual compensated command that was published.
+not clipped again. Slowdown fallback uses its existing feedback law. The independent
+identification node consumes actual published commands when enabled.
 An undefined free-fall thrust attitude produces zero compensation.
 
 Include `include/AvoidMpcAcados.h`, link `libavoid_mpc_acados.so`, and create one

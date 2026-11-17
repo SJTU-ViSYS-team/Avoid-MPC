@@ -30,6 +30,13 @@ void avoid_mpc_acados_destroy(AvoidMpcAcadosHandle *handle);
 int avoid_mpc_acados_horizon(const AvoidMpcAcadosHandle *handle);
 int avoid_mpc_acados_problem_data_size(const AvoidMpcAcadosHandle *handle);
 
+/* Optional extension; packed problem_data is unchanged. R is row-major,
+ * horizon-to-world (yaw only). drag contains world-axis linear rates (1/s).
+ * tau in problem_data is interpreted in world axes when using this API.
+ */
+int avoid_mpc_acados_set_dynamics(AvoidMpcAcadosHandle *handle,
+                                 const double drag[3], const double rotation[9]);
+
 /* Update [ax, ay, az] command limits for every shooting stage. */
 int avoid_mpc_acados_set_control_bounds(AvoidMpcAcadosHandle *handle,
                                         const double lower[3],
