@@ -35,7 +35,7 @@ avoid_mpc:
     u_a_z: 0.5
 
     # Weight of x^T Q x + B in every MPC stage.
-    collision_cost_weight: 1.0
+    collision_cost_weight: 1.2
     # Halve collision weight while ||p_N - p_0|| is below this distance (meters).
     mpc_blocked_delta_p_threshold: 0.1
 
@@ -64,8 +64,8 @@ avoid_mpc:
             0.0, -1.0, 0.0, 0.01,
             0.0, 0.0, 0.0, 1.0]
 
-    decay: 0.002
-    use_odom_est: false
+    decay: 0.001
+    use_odom_est: true
 
     slow_down_kp: 0.3
     slow_down_kd: 0.3

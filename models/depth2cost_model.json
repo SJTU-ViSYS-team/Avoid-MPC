@@ -86,7 +86,7 @@
     "reference_depth_encoded": false,
     "used_by": "cost_query"
   },
-  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run32/model_final.pth",
+  "checkpoint": "/home/zlz/depth2cost/exps/vit_waypoint_attention_cam10/run37/model_final.pth",
   "coefficient_dim": 28,
   "coordinate_mode": "capture_frame",
   "cost_polynomial": {
@@ -193,11 +193,11 @@
       64
     ]
   },
-  "exported_at": "2026-11-16T12:10:10.962285+00:00",
+  "exported_at": "2026-12-07T11:10:23.027922+00:00",
   "files": {
-    "depth2cost_current_encoder.onnx": "9bafa8b9e83f79fc518a1bb3cc7f3e4d36afab3952b36bef3332f0f3298938ca",
-    "depth2cost_history_encoder.onnx": "309744d085ecb562354469d05299168b5ef03f8852242e12a78651506391229f",
-    "depth2cost_mlp.onnx": "3af325afff367aac6f9b3ba6fd71763a5af8d67caaed9b73227b8d6465fba347"
+    "depth2cost_current_encoder.onnx": "2f1b0f2db324d225f27d2e65089922bb36110b55828443ec5fa1cc02d34adbf5",
+    "depth2cost_history_encoder.onnx": "35131c4f25c2713afe05a8ad69e4cb4e816453a7c77d86c030b510d3066936ec",
+    "depth2cost_mlp.onnx": "1632f0c75d55ee04a0686fbdbb85b48a6d4e062fb70802c2a5bca1ecd7e9b18b"
   },
   "max_speed_input": {
     "deployment_max_speed_parameter": "speed",

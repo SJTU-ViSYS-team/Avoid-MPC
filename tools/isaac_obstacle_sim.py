@@ -91,6 +91,11 @@ def main():
     obstacle_field_cfg = cfg.scene.terrain.terrain_generator.sub_terrains[
         "obstacle_field"
     ]
+    # Robot positions are relative to the terrain origin at flight_height.
+    # Start 0.1 m above the ground, including on every Arena reset.
+    start_z = 0.1 - obstacle_field_cfg.flight_height
+    cfg.scene.robot.init_state.pos = (*cfg.scene.robot.init_state.pos[:2], start_z)
+    cfg.events.reset_base.params["pose_range"]["z"] = (start_z, start_z)
     if args.obstacle_density is not None:
         obstacle_field_cfg.obstacle_density = args.obstacle_density
     obstacle_density = float(obstacle_field_cfg.obstacle_density)
