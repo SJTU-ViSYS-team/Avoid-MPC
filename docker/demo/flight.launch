@@ -1,0 +1,10 @@
+<launch>
+  <!-- The authors' launch file, with the desired speed (and optionally other parameters) set from outside. -->
+  <arg name="speed" default="8.0"/>
+  <arg name="bag_dir"/>
+  <arg name="overrides" default="/opt/demo/no_overrides.yaml"/>
+  <include file="$(find avoid_mpc)/launch/mpc_obstacle_avoidance_sim.launch"/>
+  <param name="/mpc_obstacle_avoidance_node/speed" type="double" value="$(arg speed)"/>
+  <rosparam command="load" ns="/mpc_obstacle_avoidance_node" file="$(arg overrides)"/>
+  <param name="/bagrecord/bag_path_base" value="$(arg bag_dir)"/>
+</launch>

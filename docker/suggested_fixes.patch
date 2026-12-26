@@ -1,0 +1,59 @@
+diff --git a/roswrapper/ros/src/avoid_mpc/include/FrameKDMap.h b/roswrapper/ros/src/avoid_mpc/include/FrameKDMap.h
+index 4899a73..2fbbed9 100644
+--- a/roswrapper/ros/src/avoid_mpc/include/FrameKDMap.h
++++ b/roswrapper/ros/src/avoid_mpc/include/FrameKDMap.h
+@@ -73,7 +73,8 @@ private:
+                       pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud,
+                       const Eigen::Matrix4d &mat4Twb);
+     void BuildEdgeCloud(cv::Mat &invDepthImg,
+-                        pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud);
++                        pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud,
++                        const Eigen::Matrix4d &mat4Twb);
+     Eigen::Vector4d UV2Camera(int u, int v, double depth);
+     bool PtIsInFrame(const Eigen::Vector3d &ptw, const Eigen::Matrix4d &Twc);
+ 
+diff --git a/roswrapper/ros/src/avoid_mpc/src/FrameKDMap.cpp b/roswrapper/ros/src/avoid_mpc/src/FrameKDMap.cpp
+index 1d4795e..a43485c 100644
+--- a/roswrapper/ros/src/avoid_mpc/src/FrameKDMap.cpp
++++ b/roswrapper/ros/src/avoid_mpc/src/FrameKDMap.cpp
+@@ -126,7 +126,7 @@ void FrameKDMap::ProcessDepth(const sensor_msgs::ImageConstPtr &depth,
+     if (cloud->empty()) {
+         return;
+     }
+-    BuildEdgeCloud(invDepthImg, edgeCloud);
++    BuildEdgeCloud(invDepthImg, edgeCloud, mat4Twb);
+ }
+ Eigen::Vector4d FrameKDMap::UV2Camera(int u, int v, double depth) {
+     Eigen::Vector4d point;
+@@ -174,7 +174,8 @@ void FrameKDMap::ErodeImageWithDepth(const cv::Mat &invDepthImg,
+ }
+ 
+ void FrameKDMap::BuildEdgeCloud(
+-    cv::Mat &invDepthImg, pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud) {
++    cv::Mat &invDepthImg, pcl::PointCloud<pcl::PointXYZ>::Ptr &edgeCloud,
++    const Eigen::Matrix4d &mat4Twb) {
+     // Step 1: inflate the depth image
+     cv::Mat kernel = cv::Mat::ones(3, 3, CV_8UC1);
+     cv::Mat inflatedDepthImg = cv::Mat::zeros(invDepthImg.size(), CV_8UC1);
+@@ -206,7 +207,7 @@ void FrameKDMap::BuildEdgeCloud(
+                 }
+                 Eigen::Vector4d pointCam = UV2Camera(col, row, depth);
+                 Eigen::Vector3d point =
+-                    (mCurFrame.Twc * mParamTbc * pointCam).topRows(3);
++                    (mat4Twb * mParamTbc * pointCam).topRows(3);
+                 edgeCloud->emplace_back(point.x(), point.y(), point.z());
+             }
+         }
+diff --git a/roswrapper/ros/src/airsim_ros_pkgs/src/airsim_ros_wrapper.cpp b/roswrapper/ros/src/airsim_ros_pkgs/src/airsim_ros_wrapper.cpp
+index 02ea188..bf17e26 100644
+--- a/roswrapper/ros/src/airsim_ros_pkgs/src/airsim_ros_wrapper.cpp
++++ b/roswrapper/ros/src/airsim_ros_pkgs/src/airsim_ros_wrapper.cpp
+@@ -94,7 +94,7 @@ void AirsimROSWrapper::initialize_airsim() {
+                                          cur_drone_pose.orientation.y(),
+                                          cur_drone_pose.orientation.z())),
+             true);
+-        ros::Duration(0.1).sleep();
++        ros::Duration(2.0).sleep();
+         airsim_client_->confirmConnection();
+ 
+         airsim_client_images_.confirmConnection();
